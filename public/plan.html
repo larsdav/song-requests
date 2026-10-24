@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#140f24">
+<title>Music Planning 💍</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .wrap{max-width:760px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin:0 0 16px}
+  .panel h2{margin:0 0 6px}
+  .panel p.muted{color:var(--muted);font-size:14px;margin:0 0 12px}
+  .seg{display:flex;gap:6px;flex-wrap:wrap}
+  .btn.sm{min-height:44px;padding:8px 14px;font-size:14px}
+  .btn.ghost{background:transparent;border:1.5px solid var(--line);color:var(--text)}
+  .btn.no{background:#3d1a2a;color:#ffb3cf;border:1.5px solid #6b2a46}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .row3{display:grid;grid-template-columns:1.2fr 1fr 1fr auto;gap:10px;align-items:end}
+  .f label{display:block;font-size:13px;color:var(--muted);font-weight:700;margin:0 0 6px}
+  .f input,.f textarea{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
+  .f textarea{min-height:64px;resize:vertical}
+  .noteIn{margin-top:8px;width:100%;font:inherit;font-size:14px;padding:8px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--text)}
+  .tag{font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle;background:var(--line);color:var(--muted)}
+  .tabs{display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:5px;margin:0 0 16px;position:sticky;top:8px;z-index:5}
+  .tabs button{flex:1;background:transparent;color:var(--muted);min-height:48px;border-radius:14px;font-weight:800;font-size:15px;border:0}
+  .tabs button.on{background:var(--gold);color:#2a1a00}
+  .saved{color:var(--mint);font-size:14px;margin-left:10px}
+  #searchPanel .search{position:static;background:none;padding:0;margin:0 0 6px;backdrop-filter:none}
+  @media (max-width:560px){ .row,.row3{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="ball" aria-hidden="true">💍</div>
+    <h1>Music Planning</h1>
+    <p class="sub" id="eventName">Loading…</p>
+    <p class="event-date" id="eventDate"></p>
+  </header>
+  <div id="err" class="closed" hidden></div>
+  <div id="ro" class="banner paused" hidden>🔒 This event is archived, so the lists are read-only now.</div>
+
+  <div id="main" hidden>
+    <p class="hint" style="margin:-6px 0 14px">This page is private to you two and your DJ. Guests can't see it, and you won't see guest requests here.</p>
+    <div class="tabs" role="tablist">
+      <button data-t="must" class="on">⭐ Must Play <span id="nMust"></span></button>
+      <button data-t="dnp">🚫 Do Not Play <span id="nDnp"></span></button>
+      <button data-t="notes">📝 Moments</button>
+    </div>
+
+    <div class="panel" id="searchPanel">
+      <h2>🔎 Find songs</h2>
+      <p class="muted">Search the DJ's library, then mark songs as <b>Must Play</b> or <b>Do Not Play</b>.</p>
+      <div class="search"><input id="q" type="search" autocomplete="off" placeholder="Search song or artist…" aria-label="Search songs"><p class="hint" id="hint">Loading the library…</p></div>
+      <ul class="list" id="results"></ul>
+    </div>
+
+    <section id="t-must">
+      <div class="panel">
+        <h2>➕ Not in the library?</h2>
+        <p class="muted">Add it anyway and your DJ will track it down.</p>
+        <form id="freeForm" class="row3">
+          <div class="f"><label for="fTitle">Song</label><input id="fTitle" required maxlength="120" placeholder="Song title"></div>
+          <div class="f"><label for="fArtist">Artist</label><input id="fArtist" maxlength="120" placeholder="Artist"></div>
+          <div class="f"><label for="fNote">Moment (optional)</label><input id="fNote" maxlength="80" placeholder="e.g. First dance"></div>
+          <button class="btn" style="min-height:50px">Add</button>
+        </form>
+      </div>
+      <h2>⭐ Must Play <span class="count" id="mustCount">0</span></h2>
+      <ul class="list" id="mustList"></ul>
+    </section>
+
+    <section id="t-dnp" hidden>
+      <h2>🚫 Do Not Play <span class="count" id="dnpCount">0</span></h2>
+      <p class="hint" style="text-align:left;margin:0 0 10px">Guests won't be able to request these.</p>
+      <ul class="list" id="dnpList"></ul>
+    </section>
+
+    <section id="t-notes" hidden>
+      <form id="notesForm" class="panel">
+        <h2>📝 Special moments</h2>
+        <p class="muted">Songs or details for the big moments. Leave anything blank that doesn't apply.</p>
+        <div class="row">
+          <div class="f"><label for="n_first_dance">First dance</label><textarea id="n_first_dance" maxlength="400"></textarea></div>
+          <div class="f"><label for="n_parent_dances">Parent dances</label><textarea id="n_parent_dances" maxlength="400"></textarea></div>
+          <div class="f"><label for="n_entrance">Grand entrance</label><textarea id="n_entrance" maxlength="400"></textarea></div>
+          <div class="f"><label for="n_cake">Cake cutting</label><textarea id="n_cake" maxlength="400"></textarea></div>
+          <div class="f"><label for="n_last_dance">Last dance</label><textarea id="n_last_dance" maxlength="400"></textarea></div>
+          <div class="f"><label for="n_other">Anything else</label><textarea id="n_other" maxlength="400"></textarea></div>
+        </div>
+        <div style="margin-top:12px;display:flex;align-items:center"><button class="btn" id="notesSave" style="min-height:50px">Save notes</button><span class="saved" id="savedMsg"></span></div>
+      </form>
+    </section>
+  </div>
+  <footer>Questions? Just reply to your DJ.</footer>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/plan.js"></script>
+</body>
+</html>

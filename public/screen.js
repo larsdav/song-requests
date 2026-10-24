@@ -1,0 +1,82 @@
+// Big-screen "Up Next" board. Public data only (no notes, no DJ controls). Polls the same cached payload as guests.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const slug = (location.pathname.match(/^\/e\/([a-z0-9-]+)\/screen/) || [])[1];
+  const TOP = 7;
+  const guestUrl = `${location.origin}/e/${slug}`;
+  let skew = 0;
+  let ev = null;
+
+  const qr = qrcode(0, 'M'); qr.addData(guestUrl); qr.make();
+  $('qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+  $('url').textContent = guestUrl.replace(/^https?:\/\//, '');
+
+  function clock() {
+    $('clock').textContent = new Date(Date.now() + skew).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' });
+  }
+  function stateText() {
+    if (!ev) return '';
+    if (ev.paused) return '⏸️ Requests paused for a bit';
+    const now = Date.now() + skew;
+    if (ev.open_ts && now < ev.open_ts) return `⏰ Requests open at ${ev.open_label}`;
+    if (ev.close_ts && now >= ev.close_ts) return '🌙 Requests are closed';
+    if (ev.close_ts && ev.close_ts - now < 3600e3) return `⏳ Last requests by ${ev.close_label}`;
+    return '';
+  }
+
+  async function load() {
+    try {
+      const r = await fetch('/api/e/' + slug, { cache: 'no-store' });
+      if (r.status === 404) { $('closed').hidden = false; $('closed').textContent = 'Event not found. Check the link in the DJ Booth.'; return; }
+      const d = await r.json();
+      if (d.now) skew = d.now - Date.now();
+      ev = d.event;
+      document.title = `Up Next · ${ev.name}`;
+      if (ev.color) document.documentElement.style.setProperty('--accent', ev.color);
+      $('name').textContent = ev.name;
+      const dt = new Date(ev.date + 'T12:00:00');
+      $('date').textContent = isNaN(dt) ? '' : dt.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+      $('closed').hidden = ev.status === 'active';
+      if (ev.status !== 'active') $('closed').textContent = `🌙 That's a wrap for ${ev.name}. Thanks for dancing!`;
+      $('now').hidden = !d.playing;
+      if (d.playing) { $('nowT').textContent = d.playing.title; $('nowA').textContent = d.playing.artist; }
+      const top = d.requests.slice(0, d.playing ? TOP - 1 : TOP);
+      $('list').innerHTML = top.length
+        ? top.map((x, i) => `<li><span class="r">${i + 1}</span><div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div><span class="v">▲ ${x.votes}</span></li>`).join('')
+        : '<li class="empty" style="background:none;border:0">No requests yet. Scan the code and be the first! 💃</li>';
+      fit();
+      const played = (d.done || []).filter((x) => x[1] === 'played').slice(0, 6);
+      $('played').innerHTML = played.length ? played.map(([, , t, a]) => `<span><b>${esc(t)}</b> · ${esc(a)}</span>`).join('') : '<span>The night is just getting started…</span>';
+      const st = stateText();
+      $('state').hidden = !st; $('state').textContent = st;
+      $('dot').className = 'dot';
+    } catch { $('dot').className = 'dot off'; }
+    clock();
+  }
+
+  // Show only rows that fit completely (no half-cut songs at the bottom of the TV).
+  function fit() {
+    const ol = $('list'); const bottom = ol.getBoundingClientRect().bottom;
+    for (const li of [...ol.children]) li.hidden = false;
+    let over = false;
+    for (const li of [...ol.children].slice(1)) { if (over || li.getBoundingClientRect().bottom > bottom + 1) { over = true; li.hidden = true; } }
+  }
+  addEventListener('resize', fit);
+
+  // Keep the TV awake while this tab is visible.
+  let lock = null;
+  async function wake() { try { if ('wakeLock' in navigator && !document.hidden) lock = await navigator.wakeLock.request('screen'); } catch {} }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { wake(); load(); } });
+  wake();
+
+  const fs = $('fs');
+  let fsTimer = setTimeout(() => fs.classList.add('hide'), 8000);
+  document.addEventListener('mousemove', () => { fs.classList.remove('hide'); clearTimeout(fsTimer); fsTimer = setTimeout(() => fs.classList.add('hide'), 3000); });
+  fs.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
+  if (!document.documentElement.requestFullscreen) fs.hidden = true;
+
+  load();
+  setInterval(load, 5000);
+  setInterval(clock, 15000);
+})();

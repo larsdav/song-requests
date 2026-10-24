@@ -5,7 +5,8 @@ import { join, relative, extname } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
 const pub = join(root, 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png' };
+const BINARY = new Set(['.png']);
 const assets = {};
 (function walk(dir) {
   for (const f of readdirSync(dir)) {
@@ -14,7 +15,8 @@ const assets = {};
     else {
       const type = TYPES[extname(f)];
       if (!type) continue;
-      assets[relative(pub, full).split('\\').join('/')] = { type, body: readFileSync(full, 'utf8') };
+      const name = relative(pub, full).split('\\').join('/');
+      assets[name] = BINARY.has(extname(f)) ? { type, b64: readFileSync(full).toString('base64') } : { type, body: readFileSync(full, 'utf8') };
     }
   }
 })(pub);

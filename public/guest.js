@@ -24,6 +24,12 @@
   let reqByKey = new Map();
   let event = null;
   let pending = null;
+  let playing = null;
+  let doneByKey = new Map(); // key -> {status, title, artist}
+  let skew = 0;              // server clock - device clock
+  let winTimer = null;
+  const seenKey = 'sr_seen_' + slug;
+  const seen = JSON.parse(sessionStorage.getItem(seenKey) || '{}'); // key -> last status we told this guest about
 
   function toast(msg, err) {
     const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
@@ -44,6 +50,32 @@
     if (closed) $('closed').innerHTML = '🌙 Requests for this event are closed. Thanks for dancing!';
     $('main').hidden = closed;
     $('pausedBanner').hidden = !e.paused || closed;
+    const w = windowState();
+    const wb = $('windowBanner');
+    wb.hidden = closed || w === 'open' || w === 'paused';
+    if (w === 'before') wb.innerHTML = `⏰ <b>Requests open at ${esc(e.open_label)}.</b> Browse the library now and come back then!`;
+    if (w === 'after') wb.innerHTML = '🌙 <b>Requests are closed.</b> Thanks for dancing with us!';
+    // Flip the page when the window opens or closes, without waiting for the next poll.
+    clearTimeout(winTimer);
+    const now = Date.now() + skew;
+    const next = [e.open_ts, e.close_ts].filter((t) => t && t > now).sort((a, b) => a - b)[0];
+    if (next && next - now < 6 * 3600e3) winTimer = setTimeout(() => { applyEvent(event); render(); }, next - now + 500);
+  }
+  // 'paused' | 'before' | 'after' | 'open' (same rules the server enforces)
+  function windowState() {
+    if (!event) return 'open';
+    if (event.paused) return 'paused';
+    const now = Date.now() + skew;
+    if (event.open_ts && now < event.open_ts) return 'before';
+    if (event.close_ts && now >= event.close_ts) return 'after';
+    return 'open';
+  }
+  const canRequest = () => windowState() === 'open';
+  function statusOf(key) {
+    if (playing && playing.key === key) return 'playing';
+    if (reqByKey.has(key)) return 'queue';
+    const d = doneByKey.get(key);
+    return d ? d.status : null;
   }
 
   async function loadLibrary() {
@@ -95,11 +127,15 @@
       $('results').innerHTML = `<li class="empty">No match for “${esc(q)}”. The DJ can only play what's in the library — try another spelling or artist.</li>`;
       return;
     }
-    const paused = event && event.paused;
+    const paused = !canRequest();
     $('results').innerHTML = res.map((s) => {
       const r = reqByKey.get(s.key);
+      const st = statusOf(s.key);
       let btn;
-      if (voted.has(s.key)) btn = `<button class="btn done" disabled>Voted ✓</button>`;
+      if (st === 'playing') btn = `<span class="badge playing">Now playing</span>`;
+      else if (st === 'played') btn = `<span class="badge played">Played ✓</span>`;
+      else if (st === 'skipped') btn = `<span class="badge skipped">Not tonight</span>`;
+      else if (voted.has(s.key)) btn = `<button class="btn done" disabled>Voted ✓</button>`;
       else if (r) btn = `<button class="btn" data-key="${esc(s.key)}" data-sheet="1" ${paused ? 'disabled' : ''}>Upvote ▲ ${r.votes}</button>`;
       else btn = `<button class="btn" data-key="${esc(s.key)}" data-sheet="1" ${paused ? 'disabled' : ''}>Request</button>`;
       return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>${btn}</li>`;
@@ -113,17 +149,47 @@
       const mine = voted.has(r.key);
       return `<li class="item"><span class="rank">${i + 1}</span>
         <div class="meta"><div class="t">${esc(r.title)}</div><div class="a">${esc(r.artist)}</div></div>
-        <button class="vote ${mine ? 'mine' : ''}" data-key="${esc(r.key)}" ${mine || (event && event.paused) ? 'disabled' : ''} aria-label="${mine ? 'You voted' : 'Upvote'}">
+        <button class="vote ${mine ? 'mine' : ''}" data-key="${esc(r.key)}" ${mine || !canRequest() ? 'disabled' : ''} aria-label="${mine ? 'You voted' : 'Upvote'}">
           <span class="arrow">${mine ? '♥' : '▲'}</span><span class="n">${r.votes}</span></button></li>`;
     }).join('');
   }
-  function render() { renderResults(); renderRequests(); }
+  function renderNow() {
+    $('nowCard').hidden = !playing;
+    if (playing) { $('nowTitle').textContent = playing.title; $('nowArtist').textContent = playing.artist; }
+  }
+  const BADGE = { queue: 'Queued', playing: 'Now playing 🎶', played: 'Played ✓', skipped: 'Not tonight' };
+  function renderMine() {
+    const items = [];
+    for (const k of voted) {
+      const st = statusOf(k);
+      if (!st) continue;
+      const src = (playing && playing.key === k && playing) || reqByKey.get(k) || doneByKey.get(k);
+      const order = { playing: 0, queue: 1, played: 2, skipped: 3 }[st];
+      const rank = st === 'queue' ? requests.findIndex((r) => r.key === k) + 1 : 0;
+      items.push({ k, st, order, rank, title: src.title, artist: src.artist });
+    }
+    items.sort((a, b) => a.order - b.order || a.rank - b.rank);
+    $('mineSec').hidden = !items.length;
+    $('mineCount').textContent = String(items.length);
+    $('mine').innerHTML = items.map((x) => `<li class="item" data-status="${x.st}"><div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div>
+      <span class="badge ${x.st}">${x.st === 'queue' ? `Queued · #${x.rank}` : BADGE[x.st]}</span></li>`).join('');
+    // Gentle heads-up when one of this guest's songs starts playing (once per song).
+    for (const x of items) {
+      if (x.st === 'playing' && seen[x.k] !== 'playing') { toast(`🎶 Your request “${x.title}” is playing now!`); if (navigator.vibrate) navigator.vibrate(120); }
+      seen[x.k] = x.st;
+    }
+    sessionStorage.setItem(seenKey, JSON.stringify(seen));
+  }
+  function render() { renderNow(); renderResults(); renderMine(); renderRequests(); }
 
   async function loadEvent() {
     try {
       const r = await fetch('/api/e/' + slug);
       if (r.status === 404) { $('closed').hidden = false; $('closed').textContent = "Hmm, we couldn't find this event. Check the link on your table card."; $('main').hidden = true; return; }
       const data = await r.json();
+      if (data.now) skew = data.now - Date.now();
+      playing = data.playing || null;
+      doneByKey = new Map((data.done || []).map(([key, status, title, artist]) => [key, { status, title, artist }]));
       applyEvent(data.event);
       dnp = new Set(data.dnp);
       requests = data.requests;

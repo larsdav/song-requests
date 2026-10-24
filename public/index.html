@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#140f24">
 <title>Request a Song 🎶</title>
@@ -21,9 +23,14 @@
 
   <div id="sampleBanner" class="banner sample" hidden>🧪 <b>Sample library</b> — the DJ's real song list hasn't been loaded yet.</div>
   <div id="pausedBanner" class="banner paused" hidden>⏸️ The DJ has paused requests for a bit. Check back soon!</div>
+  <div id="windowBanner" class="banner window" hidden></div>
   <div id="closed" class="closed" hidden></div>
 
   <div id="main">
+    <div id="nowCard" class="now-card" hidden>
+      <div class="now-eq" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="meta"><div class="now-label">Now playing</div><div class="t" id="nowTitle"></div><div class="a" id="nowArtist"></div></div>
+    </div>
     <div class="search">
       <input id="q" type="search" inputmode="search" autocomplete="off" autocorrect="off" spellcheck="false"
              placeholder="Search song or artist…" aria-label="Search songs">
@@ -35,8 +42,13 @@
       <ul class="list" id="results"></ul>
     </section>
 
+    <section id="mineSec" hidden>
+      <h2>🎧 Your requests <span class="count" id="mineCount"></span></h2>
+      <ul class="list" id="mine"></ul>
+    </section>
+
     <section>
-      <h2>🔥 Requested songs <span class="count" id="reqCount">0</span></h2>
+      <h2>🔥 Up next <span class="count" id="reqCount">0</span></h2>
       <ul class="list" id="requests"><li class="empty">No requests yet — be the first!</li></ul>
     </section>
   </div>

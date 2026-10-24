@@ -84,3 +84,22 @@ footer{color:#7d71a3;text-align:center;font-size:12px;margin-top:28px}
 .tipcard .big{font-size:40px;margin-bottom:4px}
 .tipcard .venmo{width:100%;justify-content:center;margin-top:6px}
 .closed{text-align:center;padding:30px 16px;border:1px dashed var(--line);border-radius:var(--radius);color:var(--muted);margin-top:16px}
+
+/* v3: request window, now playing, your requests */
+.banner.window{background:rgba(124,107,255,.14);border-color:rgba(124,107,255,.4)}
+.now-card{display:flex;align-items:center;gap:14px;margin:0 0 18px;padding:14px 16px;border-radius:var(--radius);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--gold) 22%,transparent),rgba(255,111,174,.14));border:1px solid color-mix(in srgb,var(--gold) 55%,transparent)}
+.now-card .meta{min-width:0}
+.now-label{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);font-weight:700}
+.now-card .t{font-size:18px;font-weight:700}
+.now-eq{display:flex;align-items:flex-end;gap:3px;height:26px;flex:none}
+.now-eq i{width:5px;background:var(--gold);border-radius:2px;animation:eq 1s ease-in-out infinite}
+.now-eq i:nth-child(2){animation-delay:-.35s}.now-eq i:nth-child(3){animation-delay:-.7s}
+@keyframes eq{0%,100%{height:6px}50%{height:26px}}
+@media (prefers-reduced-motion:reduce){.now-eq i{animation:none;height:18px}}
+.badge{flex:none;font-size:13px;font-weight:700;padding:6px 10px;border-radius:999px;white-space:nowrap;border:1px solid var(--line)}
+.badge.queue{color:var(--text);background:rgba(255,255,255,.06)}
+.badge.playing{color:#140f24;background:var(--gold);border-color:var(--gold)}
+.badge.played{color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)}
+.badge.skipped{color:var(--muted);font-weight:600}
+.btn.status{background:transparent;color:var(--muted);border:1px solid var(--line)}

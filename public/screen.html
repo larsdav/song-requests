@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0d0a18">
+<title>Up Next · Request a Song</title>
+<style>
+  [hidden]{display:none!important}
+  *{box-sizing:border-box}
+  :root{--u:min(1vh,1.15vw);--accent:#f5c66b;--bg:#0d0a18;--text:#fbf8ff;--muted:#b9add8;--line:rgba(255,255,255,.12)}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);overflow:hidden;
+    font-family:ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{background:radial-gradient(ellipse at 20% 0%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 55%),
+                  radial-gradient(ellipse at 100% 100%,rgba(255,111,174,.18),transparent 50%),var(--bg)}
+  /* Sized in vh/vw so it reads the same on a 720p projector and a 4K TV. */
+  .stage{height:100vh;display:grid;grid-template-columns:1fr 34vw;grid-template-rows:auto minmax(0,1fr) auto;gap:calc(2.2*var(--u)) 3vw;padding:calc(4*var(--u)) 3.5vw calc(3*var(--u))}
+  header{grid-column:1/3;display:flex;align-items:baseline;gap:2vw}
+  header h1{margin:0;font-size:calc(6.2*var(--u));letter-spacing:-.02em;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  header .date{font-size:calc(3*var(--u));color:var(--muted);white-space:nowrap}
+  header .live{margin-left:auto;font-size:calc(2.4*var(--u));color:var(--muted);display:flex;align-items:center;gap:calc(1*var(--u));white-space:nowrap}
+  header .dot{width:calc(1.4*var(--u));height:calc(1.4*var(--u));border-radius:50%;background:#5ee0b5;box-shadow:0 0 calc(1.2*var(--u)) #5ee0b5}
+  header .dot.off{background:#ff7a7a;box-shadow:0 0 calc(1.2*var(--u)) #ff7a7a}
+  .left{display:flex;flex-direction:column;min-height:0;gap:calc(2.4*var(--u));overflow:hidden}
+  ol{flex:1}
+  .now{display:flex;align-items:center;gap:calc(3*var(--u));padding:calc(2.6*var(--u)) calc(3*var(--u));border-radius:calc(3*var(--u));border:.35vh solid var(--accent);
+    background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 26%,transparent),rgba(255,255,255,.03))}
+  .now .lbl{font-size:calc(2.3*var(--u));letter-spacing:.3em;text-transform:uppercase;color:var(--accent);font-weight:800}
+  .now .t{font-size:calc(5.6*var(--u));font-weight:800;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .now .a{font-size:calc(3.4*var(--u));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .now .meta{min-width:0}
+  .eq{display:flex;align-items:flex-end;gap:.8vh;height:calc(8*var(--u));flex:none}
+  .eq i{width:calc(1.4*var(--u));background:var(--accent);border-radius:.5vh;animation:eq 1s ease-in-out infinite}
+  .eq i:nth-child(2){animation-delay:-.3s}.eq i:nth-child(3){animation-delay:-.6s}.eq i:nth-child(4){animation-delay:-.15s}
+  @keyframes eq{0%,100%{height:calc(1.6*var(--u))}50%{height:calc(8*var(--u))}}
+  h2{margin:0;font-size:calc(3*var(--u));letter-spacing:.25em;text-transform:uppercase;color:var(--muted);font-weight:800}
+  ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:calc(1.3*var(--u));min-height:0;overflow:hidden}
+  ol li{display:grid;grid-template-columns:calc(7*var(--u)) 1fr auto;align-items:center;gap:calc(2.2*var(--u));padding:calc(1.4*var(--u)) calc(2.2*var(--u));border-radius:calc(2*var(--u));background:rgba(255,255,255,.05);border:1px solid var(--line)}
+  ol li .r{font-size:calc(4.4*var(--u));font-weight:900;color:var(--accent);text-align:center}
+  ol li .t{font-size:calc(4*var(--u));font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.15}
+  ol li .a{font-size:calc(2.8*var(--u));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  ol li .meta{min-width:0}
+  ol li .v{font-size:calc(3.6*var(--u));font-weight:900;color:var(--text);background:color-mix(in srgb,var(--accent) 22%,transparent);padding:.8vh calc(1.8*var(--u));border-radius:999px;white-space:nowrap}
+  .empty{font-size:calc(3.6*var(--u));color:var(--muted);padding:calc(3*var(--u)) 0}
+  .right{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(2.2*var(--u));text-align:center;min-height:0}
+  .qrbox{background:#fff;border-radius:calc(3*var(--u));padding:calc(2.4*var(--u));width:min(30vw,calc(52*var(--u)));aspect-ratio:1;box-shadow:0 0 0 .6vh var(--accent),0 calc(2*var(--u)) calc(6*var(--u)) rgba(0,0,0,.5)}
+  .qrbox svg{width:100%;height:100%;display:block}
+  .scan{font-size:calc(5*var(--u));font-weight:900;line-height:1.1}
+  .scan small{display:block;font-size:calc(2.6*var(--u));color:var(--muted);font-weight:600;margin-top:calc(1*var(--u))}
+  .state{font-size:calc(3*var(--u));font-weight:800;padding:calc(1.2*var(--u)) calc(2.4*var(--u));border-radius:999px;background:rgba(255,255,255,.08);border:1px solid var(--line)}
+  .url{font-size:calc(2.2*var(--u));color:var(--muted)}
+  footer{grid-column:1/3;display:flex;align-items:center;gap:2vw;border-top:1px solid var(--line);padding-top:calc(2*var(--u));min-width:0}
+  footer .lbl{font-size:calc(2.3*var(--u));letter-spacing:.25em;text-transform:uppercase;color:var(--muted);font-weight:800;white-space:nowrap}
+  footer .played{display:flex;gap:2vw;overflow:hidden;white-space:nowrap;font-size:calc(2.8*var(--u));min-width:0;mask-image:linear-gradient(90deg,#000 85%,transparent)}
+  footer .played span b{font-weight:800}
+  footer .played span{color:var(--muted)} footer .played span b{color:var(--text)}
+  .fs{position:fixed;right:calc(2*var(--u));bottom:calc(2*var(--u));font:inherit;font-size:calc(2*var(--u));padding:calc(1*var(--u)) calc(2*var(--u));border-radius:999px;border:1px solid var(--line);background:rgba(0,0,0,.5);color:var(--muted);cursor:pointer;transition:opacity .4s}
+  .fs.hide{opacity:0;pointer-events:none}
+  .closed{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;font-size:calc(6*var(--u));font-weight:800;background:var(--bg);padding:calc(10*var(--u))}
+  @media (prefers-reduced-motion:reduce){.eq i{animation:none;height:calc(5*var(--u))}}
+  @media (max-aspect-ratio:1/1){
+    .stage{grid-template-columns:1fr;grid-template-rows:auto auto minmax(0,1fr) auto}
+    .right{grid-row:2;flex-direction:row;justify-content:flex-start;text-align:left}
+    .left{grid-row:3}
+    .qrbox{width:calc(30*var(--u));flex:none;padding:calc(1.4*var(--u))}
+    .scan{font-size:calc(4.4*var(--u))}
+    header{flex-wrap:wrap;gap:calc(1*var(--u)) calc(3*var(--u))}
+    header .live{margin-left:0}
+    .url,.state{display:none}
+    header,footer{grid-column:1}
+  }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <header>
+    <h1 id="name">Request a Song</h1><span class="date" id="date"></span>
+    <span class="live"><span class="dot" id="dot"></span><span id="clock"></span></span>
+  </header>
+  <div class="left">
+    <div class="now" id="now" hidden>
+      <div class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="meta"><div class="lbl">Now playing</div><div class="t" id="nowT"></div><div class="a" id="nowA"></div></div>
+    </div>
+    <h2>🔥 Up next · most requested</h2>
+    <ol id="list"></ol>
+  </div>
+  <div class="right">
+    <div class="qrbox" id="qr"></div>
+    <div class="scan">Scan to request a song 🎶<small>Search the DJ's library · upvote favorites</small></div>
+    <div class="state" id="state" hidden></div>
+    <div class="url" id="url"></div>
+  </div>
+  <footer><span class="lbl">Just played</span><div class="played" id="played"></div></footer>
+</div>
+<div class="closed" id="closed" hidden></div>
+<button class="fs" id="fs">⛶ Full screen</button>
+<script src="/vendor/qrcode.js"></script>
+<script src="/screen.js"></script>
+</body>
+</html>

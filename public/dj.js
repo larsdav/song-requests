@@ -11,9 +11,11 @@ let events = [];
 let eventId = Number(sessionStorage.getItem('sr_dj_event')) || null;
 let data = { requests: [] };
 let dnpItems = [];
+let plan = null; // { eventId, must, dnp, notes }
 let library = null; // [{key,title,artist,nt,na}]
 let timer;
 let editingId = null;
+let eventsLoaded = false;
 let parsed = null;
 const seen = new Map(); // eventId -> Set of request keys already seen
 
@@ -83,7 +85,7 @@ function showLogin(msg) {
 }
 async function showMain() {
   $('loginView').hidden = true; $('mainView').hidden = false;
-  await loadEvents();
+  try { await loadEvents(); } catch (e) { if (e.message === 'unauthorized') return; }
   refresh();
   clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
   updateUnlockChip();
@@ -100,7 +102,7 @@ $('logout').onclick = () => showLogin();
 // ---------- events ----------
 async function loadEvents() {
   const j = await api('/api/dj/events');
-  events = j.events;
+  events = j.events; eventsLoaded = true;
   if (!events.find((e) => e.id === eventId)) eventId = j.defaultId;
   renderEventSel();
   renderEventList();
@@ -116,10 +118,23 @@ function renderEventSel() {
   if (ev) {
     $('guestLink').href = `/e/${ev.slug}`;
     $('cardLink').href = `/e/${ev.slug}/card`;
+    $('screenLink').href = `/e/${ev.slug}/screen`;
     $('dnpEventName').textContent = ev.name;
+    $('mustEventName').textContent = ev.name;
+    $('mustPlanUrl').textContent = planUrl(ev);
   }
 }
-$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; render(); refresh(); };
+$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; render(); refresh(); };
+const planUrl = (ev) => (ev && ev.plan_token ? `${location.origin}/p/${ev.plan_token}` : '');
+function windowText(ev) {
+  if (!ev || ev.status !== 'active') return '';
+  if (ev.paused) return ' · requests PAUSED';
+  const now = Date.now();
+  if (ev.open_ts && now < ev.open_ts) return ` · requests open at ${ev.open_label}`;
+  if (ev.close_ts && now >= ev.close_ts) return ' · requests CLOSED (schedule)';
+  if (ev.close_ts) return ` · requests close at ${ev.close_label}`;
+  return '';
+}
 
 function renderEventList() {
   const list = [...events].sort((a, b) => (a.status === b.status ? b.date.localeCompare(a.date) : a.status === 'active' ? -1 : 1));
@@ -129,7 +144,7 @@ function renderEventList() {
       <div class="meta">
         <div class="t">${e.color ? `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${esc(e.color)};margin-right:6px"></span>` : ''}${esc(e.name)}${e.status === 'archived' ? '<span class="tag archived">archived</span>' : ''}${e.id === eventId ? '<span class="tag played">selected</span>' : ''}</div>
         <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}</div>
-        <div class="when"><code>/e/${esc(e.slug)}</code></div>
+        <div class="when"><code>/e/${esc(e.slug)}</code>${e.open_label || e.close_label ? ` · 🕗 ${e.open_label ? 'opens ' + esc(e.open_label) : ''}${e.open_label && e.close_label ? ', ' : ''}${e.close_label ? 'closes ' + esc(e.close_label) : ''}` : ''}</div>
       </div>
       <div class="acts">
         <button class="btn ghost" data-ev="open" data-id="${e.id}">Open</button>
@@ -144,11 +159,12 @@ function resetEventForm() {
   $('evNoColor').checked = true; $('evColor').value = '#f5c66b';
   $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
   $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
+  $('planBox').hidden = true;
 }
 $('evCancel').onclick = resetEventForm;
 $('eventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value };
+  const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value };
   const slug = $('evSlug').value.trim().toLowerCase();
   if (slug || editingId) body.slug = slug || undefined;
   try {
@@ -169,6 +185,8 @@ $('eventList').addEventListener('click', async (e) => {
     editingId = id;
     $('evName').value = ev.name; $('evDate').value = ev.date; $('evSlug').value = ev.slug;
     $('evNoColor').checked = !ev.color; if (ev.color) $('evColor').value = ev.color;
+    $('evOpen').value = ev.open_local || ''; $('evClose').value = ev.close_local || '';
+    $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev);
     $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
     $('evHint').textContent = 'Changing the guest link name breaks QR cards you already printed for this event.';
     $('eventFormPanel').scrollIntoView({ behavior: 'smooth' });
@@ -184,8 +202,15 @@ $('eventList').addEventListener('click', async (e) => {
 function render() {
   const ev = current();
   const queue = data.requests.filter((r) => r.status === 'queue');
-  const done = data.requests.filter((r) => r.status !== 'queue').sort((a, b) => b.updated_at - a.updated_at);
+  const nowRow = data.requests.find((r) => r.status === 'playing');
+  const done = data.requests.filter((r) => r.status === 'played' || r.status === 'skipped').sort((a, b) => b.updated_at - a.updated_at);
   $('nQueue').textContent = `(${queue.length})`; $('nDone').textContent = `(${done.length})`; $('nDnp').textContent = `(${dnpItems.length})`;
+  $('nMust').textContent = plan && plan.eventId === eventId ? `(${plan.must.length})` : '';
+  $('nowPanel').hidden = !(tab === 'queue' && nowRow);
+  if (nowRow) $('nowPanel').innerHTML = `<div class="item" style="background:none;border:0;padding:0">
+      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}</div>
+        ${nowRow.notes.length ? `<div class="notes">${nowRow.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}</div>
+      <div class="acts"><button class="btn play" data-a="played" data-key="${esc(nowRow.key)}">✓ Done</button><button class="btn skip" data-a="undo" data-key="${esc(nowRow.key)}">↩ Back to queue</button></div></div>`;
   $('pause').checked = !!(ev && ev.paused);
   $('pause').disabled = !ev || ev.status !== 'active';
   if (tab !== 'queue' && tab !== 'done') return;
@@ -202,7 +227,7 @@ function render() {
         ${r.notes.length ? `<div class="notes">${r.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}
       </div>
       <div class="acts">${r.status === 'queue'
-        ? `<button class="btn play" data-a="played" data-key="${esc(r.key)}">✓ Played</button><button class="btn skip" data-a="skip" data-key="${esc(r.key)}">Skip</button>`
+        ? `<button class="btn now" data-a="playing" data-key="${esc(r.key)}">▶ Playing</button><button class="btn play" data-a="played" data-key="${esc(r.key)}">✓ Played</button><button class="btn skip" data-a="skip" data-key="${esc(r.key)}">Skip</button>`
         : `<button class="btn ghost" data-a="undo" data-key="${esc(r.key)}">↩ Undo</button>`}</div>
     </li>`).join('');
 }
@@ -210,24 +235,27 @@ function render() {
 async function refresh() {
   const ev = current();
   try {
+    if (!eventsLoaded) { await loadEvents(); return refresh(); }
     if (!ev) { render(); $('status').textContent = 'No events yet'; return; }
     const id = ev.id;
-    const [reqs, dnp] = await Promise.all([api(`/api/dj/events/${id}/requests`), api(`/api/dj/events/${id}/dnp`)]);
+    const wantPlan = tab === 'must' || !plan || plan.eventId !== id;
+    const [reqs, dnp, pl] = await Promise.all([api(`/api/dj/events/${id}/requests`), api(`/api/dj/events/${id}/dnp`), wantPlan ? api(`/api/dj/events/${id}/plan`) : null]);
     if (id !== eventId) return;
     data = reqs; dnpItems = dnp.items;
+    if (pl) { plan = { eventId: id, ...pl }; renderMust(); }
     Object.assign(ev, reqs.event);
     // new-request alert
     const keys = new Set(reqs.requests.map((r) => r.key));
     const prev = seen.get(id);
     if (prev) { let fresh = 0; for (const k of keys) if (!prev.has(k)) fresh++; if (fresh) { chime(); toast(`🎵 ${fresh} new request${fresh > 1 ? 's' : ''}`); } }
     seen.set(id, keys);
-    $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${ev.paused ? ' · requests PAUSED' : ''}`;
+    $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${windowText(ev)}`;
     $('live').className = 'live';
     render(); renderDnp();
-  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = 'Connection lost, retrying…'; $('live').className = 'live off'; } }
+  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } }
 }
 
-$('list').addEventListener('click', async (e) => {
+document.getElementById('tab-list').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-a]'); if (!b) return;
   b.disabled = true;
   try { await api(`/api/dj/events/${eventId}/action`, { method: 'POST', body: JSON.stringify({ key: b.dataset.key, action: b.dataset.a }) }); }
@@ -256,9 +284,11 @@ function setTab(t) {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
   $('tab-list').hidden = !(t === 'queue' || t === 'done');
   $('tab-dnp').hidden = t !== 'dnp';
+  $('tab-must').hidden = t !== 'must';
   $('tab-events').hidden = t !== 'events';
   $('tab-library').hidden = t !== 'library';
-  $('eventBar').hidden = !(t === 'queue' || t === 'done' || t === 'dnp');
+  $('eventBar').hidden = !(t === 'queue' || t === 'done' || t === 'dnp' || t === 'must');
+  if (t === 'must') { renderMust(); refresh(); }
   if (t === 'dnp') ensureLibrary().then(renderDnpResults);
   if (t === 'library') loadLibraryStatus();
   if (t === 'events') loadEvents();
@@ -278,7 +308,7 @@ async function ensureLibrary(force) {
 function renderDnp() {
   $('nDnp').textContent = `(${dnpItems.length})`;
   $('dnpList').innerHTML = dnpItems.length ? dnpItems.map((d) => `
-    <li class="item"><div class="meta"><div class="t">🚫 ${esc(d.title)}</div><div class="a">${esc(d.artist)}</div></div>
+    <li class="item"><div class="meta"><div class="t">🚫 ${esc(d.title)}${d.source === 'couple' ? '<span class="tag couple">from couple</span>' : ''}</div><div class="a">${esc(d.artist)}</div></div>
       <div class="acts"><button class="btn ghost" data-dnp="remove" data-key="${esc(d.key)}">Remove</button></div></li>`).join('')
     : '<li class="empty">No blocked songs for this event.</li>';
   renderDnpResults();
@@ -304,6 +334,45 @@ document.addEventListener('click', async (e) => {
     refresh();
   } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
 });
+
+// ---------- must play (couple's planning) ----------
+const NOTE_LABELS = { first_dance: 'First dance', parent_dances: 'Parent dances', entrance: 'Grand entrance', cake: 'Cake cutting', last_dance: 'Last dance', other: 'Anything else' };
+function renderMust() {
+  if (!plan || plan.eventId !== eventId) return;
+  $('nMust').textContent = `(${plan.must.length})`;
+  const notes = Object.entries(NOTE_LABELS).filter(([k]) => plan.notes[k]);
+  $('planNotes').innerHTML = notes.length ? notes.map(([k, l]) => `<div><b>${l}</b>${esc(plan.notes[k])}</div>`).join('') : '<p class="muted" style="margin:0">No notes from the couple yet.</p>';
+  const lib = new Set((library || []).map((s) => s.key));
+  $('mustList').innerHTML = plan.must.length ? plan.must.map((m) => `
+    <li class="item"><div class="meta"><div class="t">⭐ ${esc(m.title)}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
+      <div class="a">${esc(m.artist || '—')}</div>${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
+      <div class="acts"><button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`).join('')
+    : '<li class="empty">No Must Play songs yet. Share the planning link with the couple.</li>';
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; }
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-plan],button[data-must]'); if (!b) return;
+  const ev = editingId && b.closest('#planBox') ? events.find((x) => x.id === editingId) : current();
+  if (!ev) return;
+  if (b.dataset.plan === 'copy') { toast((await copyText(planUrl(ev))) ? 'Planning link copied' : 'Copy failed — select the link instead', false); return; }
+  if (b.dataset.plan === 'regen') {
+    if (!confirm(`Make a new planning link for “${ev.name}”? The old link will stop working.`)) return;
+    try { const j = await api(`/api/dj/events/${ev.id}/plan-token`, { method: 'POST', body: '{}' }); Object.assign(ev, j.event); $('planUrl').textContent = planUrl(ev); renderEventSel(); toast('New planning link made'); }
+    catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+    return;
+  }
+  if (b.dataset.must === 'remove') {
+    b.disabled = true;
+    try { const j = await api(`/api/dj/events/${ev.id}/plan`, { method: 'POST', body: JSON.stringify({ itemKey: b.dataset.key, remove: true }) }); plan = { eventId: ev.id, ...j }; renderMust(); toast('Removed from Must Play'); }
+    catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
+  }
+});
+
+// ---------- install as app ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/dj-sw.js', { scope: '/dj' }).catch(() => {});
 
 // ---------- library upload ----------
 async function loadLibraryStatus() {

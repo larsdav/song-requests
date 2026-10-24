@@ -1,5 +1,5 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v2 (multi-event)
--- Fresh install: run this file. Upgrading the v1 database: run migrations/0002_multi_event.sql.
+-- Song Requests schema (Cloudflare D1 / SQLite) — v3
+-- Fresh install: run this file. Upgrading: run migrations/0002_multi_event.sql (from v1) then 0003_round2.sql (from v2).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
 CREATE TABLE IF NOT EXISTS events (
@@ -9,10 +9,15 @@ CREATE TABLE IF NOT EXISTS events (
   event_date TEXT NOT NULL,               -- YYYY-MM-DD
   theme_color TEXT NOT NULL DEFAULT '',   -- optional #rrggbb accent for the guest page/card
   status TEXT NOT NULL DEFAULT 'active',  -- active | archived
-  paused INTEGER NOT NULL DEFAULT 0,      -- 1 = guests can't request right now
+  paused INTEGER NOT NULL DEFAULT 0,      -- 1 = guests can't request right now (overrides the window)
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  open_local TEXT NOT NULL DEFAULT '',    -- request window, America/Chicago "YYYY-MM-DDTHH:MM" ('' = no limit)
+  close_local TEXT NOT NULL DEFAULT '',
+  plan_token TEXT NOT NULL DEFAULT '',    -- couple planning link /p/<token> (128-bit random hex)
+  plan_notes TEXT NOT NULL DEFAULT ''     -- JSON {first_dance, ...} from the couple
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 
 -- The shared song library lives in a versioned table named in meta.library_table
 -- (e.g. songs_1792811442938), created per upload:
@@ -27,7 +32,7 @@ CREATE TABLE IF NOT EXISTS requests (
   song_key TEXT NOT NULL,
   title TEXT NOT NULL,
   artist TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'queue',   -- queue | played | skipped
+  status TEXT NOT NULL DEFAULT 'queue',   -- queue | playing (max one per event) | played | skipped
   votes INTEGER NOT NULL DEFAULT 0,       -- cached COUNT of votes rows (keeps polling cheap)
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -55,7 +60,21 @@ CREATE TABLE IF NOT EXISTS do_not_play (
   title TEXT NOT NULL,
   artist TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT 'dj',      -- dj | couple
   PRIMARY KEY (event_id, song_key)
+) WITHOUT ROWID;
+
+-- Must Play (couple or DJ). item_key = library key, or 'f' + key for free-text songs not in the library.
+CREATE TABLE IF NOT EXISTS must_play (
+  event_id INTEGER NOT NULL,
+  item_key TEXT NOT NULL,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL DEFAULT '',
+  in_library INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'couple',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (event_id, item_key)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS meta (
