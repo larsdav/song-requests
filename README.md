@@ -18,17 +18,30 @@ Runs entirely on Cloudflare's **free tier**: one Worker (pages + API) and one D1
 - **Events** (`events` table): name, date, optional theme color, `active`/`archived`, paused. Archiving stops new requests but keeps everything viewable. Changing an event's link name breaks QR cards already printed for it.
 - **Requests and votes are per event.** Primary keys `(event_id, song_key)` and `(event_id, song_key, device)` enforce one vote per song per phone. Requesting an already-requested song counts as an upvote. Notes are stored on the vote, stripped of `<>`/control characters, capped at 120 chars, escaped when shown, and only visible to the DJ (and in the CSV).
 - **Do Not Play is per event.** Blocked songs are hidden from that event's guest search and rejected by the server (HTTP 403). Blocking a song that's already queued marks it skipped.
-- **One shared library.** Every song has a stable key (hash of normalized title + artist), so requests and Do Not Play entries survive re-uploads. `/api/library` returns the whole library as one JSON, cached at the edge per version with an ETag. Phones search it in memory, so D1 isn't hit per keystroke.
+- **One shared library, grouped by song.** Every file has a stable key (hash of normalized title + artist) and a **group key** (see *Song versions* below). Requests, votes, Do Not Play and Must Play all use the group key, so they survive re-uploads and votes never split across versions. `/api/library` returns the whole library as one JSON, cached at the edge per version with an ETag. Phones search it in memory, so D1 isn't hit per keystroke.
 - **Guest polling is cheap.** Each event's guest payload (event info, Do Not Play keys, queue) is edge-cached for 4 s and purged on every vote or DJ change.
 - **Live status:** a request is `queue`, `playing`, `played` or `skipped`. Marking a song ▶ Playing moves the previous one to Played in the same transaction. Guest phones match their own requests from the polled payload (no names are stored).
 - **Request windows:** optional open/close times per event, entered and shown in Central time (DST-aware) and enforced by the server (HTTP 423 outside the window). Pause overrides the window. Guest buttons switch on and off by themselves at the open and close times.
 - **Couple planning link:** a random 128-bit token per event. Regenerating it kills the old link. Pages are served `noindex`, `no-referrer`, `no-store`. The couple can remove only Do Not Play songs they added; a song can't be on both Must Play and Do Not Play. Archived events are read-only for the couple.
 - **Installable DJ app:** `dj.webmanifest`, PNG icons, iOS meta tags and a service worker (`dj-sw.js`, scope `/dj`) that caches only the app shell, network-first. It never touches `/api`, so the queue is always live. Offline, the shell opens and shows "Connection lost, retrying…".
+- **Guest-facing event text:** optional *names guests see* (falls back to the event name), a welcome line (max 140 chars) and a hashtag (`#` added automatically; letters, numbers and `_`, max 40). They show on the guest header (tap the hashtag to copy it), the big screen, the 4-up and 5×7 cards (hashtag on the date line, welcome only on 5×7). Stickers show the names only. Everything is inserted as text (`textContent` / escaped HTML), never as markup.
+- **Must Play limit:** per event, default 25, `0` = no limit, max 150. The couple page shows "X of 25", disables ⭐ and the free-text form when full, and the server refuses new items with HTTP 409. Free-text songs count. Editing the note on a song already on the list always works.
 - **Spam limits:** 8 requests per device per minute and 40 per IP per minute. Requests can be paused per event.
 - **DJ auth:** the password lives only in the Worker secret `DJ_PASSWORD`. Login returns an HMAC token derived from it, so changing the secret logs every device out. If the secret isn't set, `/dj` APIs refuse all access (HTTP 503).
 
 ### Free-tier budget (D1 Free: 100,000 rows written/day, 5M rows read/day, 50 queries per request)
-A library upload creates a fresh `songs_<timestamp>` table (WITHOUT ROWID, no extra index) and inserts each 2,500-song chunk with **one** statement (`json_each` over a single JSON parameter). Commit switches the pointer and `DROP`s the old table, which costs no per-row deletes. A 35,000-song upload therefore costs about **35,000 row writes**, so up to two full re-uploads per day fit (the limit resets at 00:00 UTC, which is 7 PM Central in winter and 6 PM in summer). A wedding night with a few hundred votes is a few thousand writes.
+A library upload creates a fresh `songs_<timestamp>` table (`PRIMARY KEY (gkey, key)` WITHOUT ROWID, no extra index, so one write per song) and inserts each 500-song chunk with **one** statement (`json_each` over a single JSON parameter). Commit switches the pointer and `DROP`s the old table, which costs no per-row deletes. A 35,000-song upload therefore costs about **35,000 row writes**, so up to two full re-uploads per day fit (the limit resets at 00:00 UTC, which is 7 PM Central in winter and 6 PM in summer). A wedding night with a few hundred votes is a few thousand writes.
+
+## Song versions (grouping)
+
+DJ pools ship many files of one song. The library keeps every file, but guests, the couple and the DJ's Do Not Play search see **one result per song**. The DJ queue shows a "7 versions ▾" chip that lists the files. Code: `baseTitle`, `primaryArtist` and `groupKey` in `public/lib/songs.js`. Tests: `npm test` (`test/grouping.test.mjs` with a 52-line DJ-pool sample in `test/fixtures/dj-pool-sample.txt`).
+
+**Group key = songKey(base title, primary artist).**
+- *Base title*: strips bracketed `( )` / `[ ]` tags and trailing ` - …` suffixes made only of version words: radio/club/extended/original/album/single edit, mix, version, clean, dirty, explicit, intro, outro, DJ, quick hit, short, remaster(ed) + year, mono/stereo, acapella, instrumental, hype, transition, TV, official audio/video, HD, bonus, BPM numbers like `115 BPM` / `128bpm`, Camelot keys like `8A`. Any `feat./ft./featuring/with …` tag or unbracketed tail is stripped too. Repeats until nothing changes (`Song (Intro - Dirty) [Remastered 2011]` → `Song`).
+- *Primary artist*: the first name before `feat./ft./featuring/with/vs/and/&/,/x/+/;`, with a leading "The" dropped (`Mark Ronson & Bruno Mars` → `mark ronson`). Lowercase `x` only, so "Lil Nas X" stays intact.
+- **Kept separate on purpose:** remixes credited to someone (`(Dave Audé Remix)`, `(Alesso Remix)`), a bare `(Remix)`, `(Live)`, `(Acoustic)`, `(Taylor's Version)`, covers by other artists, and songs that merely share a title.
+- The display title of a group is its plainest version.
+- Limit: an artist spelled two ways (`Earth, Wind & Fire` / `Earth Wind and Fire`) gives two groups.
 
 ## Uploading your Serato library
 
@@ -36,6 +49,8 @@ In the DJ booth → **Library** tab:
 1. In Lexicon DJ: Sync → Import from Serato → select all tracks → new playlist → right-click → Share → **Quick Copy**. Paste into a `.txt` file. A CSV with Title and Artist columns also works.
 2. Pick the file. It's parsed in your browser and shows the count plus 5 sample rows. Check that title and artist aren't swapped (or set **Line order** manually).
 3. **Upload & replace library**. A progress bar runs and the song count and "last updated" update when done.
+
+The preview shows both the number of tracks and the number of songs once versions are grouped.
 
 Formats: `Artist - Title` or `Title - Artist` per line (`-`, `–`, `—`; order auto-detected), headerless two-column TSV, or CSV/TSV/`;` with a header (title column: Title/Name/Song/Track; artist column: Artist/Artists/Performer). `#` lines are ignored, and duplicates (case/accent/"feat." insensitive) are dropped.
 
@@ -62,6 +77,11 @@ Local dev: put `DJ_PASSWORD=something` in `.dev.vars` (gitignored), run `npx wra
 - v1 → v2: `npx wrangler d1 execute song-requests --remote --file=migrations/0002_multi_event.sql`, then re-upload the library. The migration creates event 1 "Sample Wedding" (2026-11-20), moves v1 requests and votes into it, and keeps the old `songs` table until the first library upload drops it.
 - v2 → v3 (Round 2): `npx wrangler d1 execute song-requests --remote --file=migrations/0003_round2.sql`. Adds request windows, planning tokens (one per existing event), couple notes, the `must_play` table and `do_not_play.source`. Run it **before** deploying the new Worker.
 
+- v3 → v4 (Round 3: versions, welcome/hashtag, Must Play limit):
+  1. `npx wrangler d1 execute song-requests --remote --file=migrations/0004_round3.sql` (adds `display_name`, `welcome`, `hashtag`, `must_limit` to `events`).
+  2. Deploy.
+  3. In the DJ booth → **Library** → **Group song versions** (or `POST /api/dj/library/regroup`). This copies the library into the grouped format (one row write per song) and moves requests, votes, Do Not Play and Must Play onto group keys in one transaction. Versions merge, votes are recounted, and a phone that voted for two versions keeps one vote. It's safe to repeat. Libraries over 3,000 songs must be re-uploaded instead; any upload computes group keys and remaps the same way. Until then the old library still works, grouped on the fly.
+
 ## Files
 ```
 src/worker.js               Worker: API + pages
@@ -72,6 +92,8 @@ public/lib/songs.js         shared parser + song key (browser, Worker and CLI)
 schema.sql                  D1 schema (fresh install)
 migrations/0002_multi_event.sql  v1 -> v2 upgrade
 migrations/0003_round2.sql       v2 -> v3 upgrade (Round 2)
+migrations/0004_round3.sql       v3 -> v4 upgrade (Round 3)
+test/                       grouping unit tests + DJ-pool fixture (npm test)
 scripts/build.mjs           inlines public/ into src/assets.gen.js (generated, gitignored)
 scripts/import-songs.mjs    CLI library uploader
 data/sample-songs.txt       SAMPLE library
@@ -83,4 +105,5 @@ data/sample-songs.txt       SAMPLE library
 - Live updates use polling (guests every 8 s, DJ and big screen every 5 s). Alert sounds need one tap on the DJ page first (browser autoplay rules), and iOS Safari doesn't support vibration.
 - Guest phones download the whole library once per version (35k songs is about 1.5 MB raw, ~400 KB gzipped).
 - Sticker sheet spacing (2-inch cells, 3×4, 0.75" margins) isn't matched to a specific label brand; print one on plain paper and hold it over your labels first. Print with "Margins: None/Default" and scale 100%.
+- Grouping costs CPU when the library JSON is rebuilt (a 35k-song library takes about 40 ms to group and serialize on a cache miss). That's over the free plan's 10 ms CPU target, but it only happens once per library version per edge location, because the result is cached.
 - iOS can't show an install prompt; use Share → Add to Home Screen in Safari.

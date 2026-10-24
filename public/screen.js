@@ -32,13 +32,16 @@
       const d = await r.json();
       if (d.now) skew = d.now - Date.now();
       ev = d.event;
-      document.title = `Up Next · ${ev.name}`;
+      const shown = ev.display_name || ev.name;
+      document.title = `Up Next · ${shown}`;
       if (ev.color) document.documentElement.style.setProperty('--accent', ev.color);
-      $('name').textContent = ev.name;
+      $('name').textContent = shown; // textContent only: event text is never HTML
+      $('welcome').textContent = ev.welcome || ''; $('welcome').hidden = !ev.welcome;
+      $('hashtag').textContent = ev.hashtag || ''; $('hashtagBox').hidden = !ev.hashtag;
       const dt = new Date(ev.date + 'T12:00:00');
       $('date').textContent = isNaN(dt) ? '' : dt.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
       $('closed').hidden = ev.status === 'active';
-      if (ev.status !== 'active') $('closed').textContent = `🌙 That's a wrap for ${ev.name}. Thanks for dancing!`;
+      if (ev.status !== 'active') $('closed').textContent = `🌙 That's a wrap for ${shown}. Thanks for dancing!`;
       $('now').hidden = !d.playing;
       if (d.playing) { $('nowT').textContent = d.playing.title; $('nowA').textContent = d.playing.artist; }
       const top = d.requests.slice(0, d.playing ? TOP - 1 : TOP);

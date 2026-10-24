@@ -55,6 +55,9 @@
   .btn.play{background:var(--mint);color:#063325}
   .btn.skip{background:transparent;border:2px solid var(--line);color:var(--text)}
   .btn.danger{background:#3d1a2a;color:#ffb3cf;border:2px solid #6b2a46}
+  .vers{font:inherit;font-size:12px;font-weight:700;color:var(--muted);background:var(--line);border:0;border-radius:999px;padding:3px 10px;margin-top:4px;cursor:pointer;min-height:26px}
+  .verlist{margin:6px 0 0;padding:6px 10px;border-left:3px solid var(--gold);font-size:13px;color:var(--muted);list-style:none}
+  .verlist li{padding:2px 0}
   .tag{font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle}
   .tag.played{background:#123d30;color:var(--mint)} .tag.skipped{background:#3d1a2a;color:#ffb3cf} .tag.archived{background:var(--line);color:var(--muted)}
   .login{max-width:360px;margin:60px auto;text-align:center}
@@ -67,6 +70,8 @@
   .field label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px;font-weight:700}
   .field input,.field select{width:100%}
   .field input[type=color]{padding:4px;height:48px}
+  .field.wide{grid-column:span 2}
+  @media (max-width:460px){.field.wide{grid-column:auto}}
   .field input[type=datetime-local]{padding:10px 8px;font-size:15px;min-width:0}
   .muted{color:var(--muted);font-size:14px}
   .stat{font-size:34px;font-weight:800;color:var(--gold)}
@@ -163,6 +168,10 @@
           <div class="field"><label for="evColor">Theme color (optional)</label>
             <div style="display:flex;gap:8px;align-items:center"><input id="evColor" type="color" value="#f5c66b" style="flex:1"><label class="muted" style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="evNoColor" checked> default</label></div></div>
           <div class="field"><label for="evSlug">Guest link name (optional)</label><input id="evSlug" maxlength="41" placeholder="auto from name" pattern="[a-z0-9][a-z0-9-]{1,40}"></div>
+          <div class="field"><label for="evDisplay">Names guests see · optional</label><input id="evDisplay" maxlength="80" placeholder="Emma &amp; Jack"></div>
+          <div class="field"><label for="evHashtag">Hashtag · optional</label><input id="evHashtag" maxlength="41" placeholder="#RogersWedding" autocapitalize="off" spellcheck="false"></div>
+          <div class="field wide"><label for="evWelcome">Welcome line · optional <span class="muted" id="evWelcomeN">0/140</span></label><input id="evWelcome" maxlength="140" placeholder="Welcome to our wedding! Get your dancing shoes on 💃"></div>
+          <div class="field"><label for="evMustLimit">Couple's Must Play limit</label><input id="evMustLimit" type="number" min="0" max="150" step="1" value="25" inputmode="numeric"><small class="muted">0 = no limit</small></div>
           <div class="field"><label for="evOpen">Requests open · optional</label><input id="evOpen" type="datetime-local"></div>
           <div class="field"><label for="evClose">Requests close · optional</label><input id="evClose" type="datetime-local"></div>
           <div style="display:flex;gap:8px;align-items:flex-end">
@@ -186,9 +195,12 @@
       <div class="panel">
         <h3>📚 Shared song library</h3>
         <div class="grid">
-          <div><div class="stat" id="libCount">–</div><div class="muted">songs</div></div>
+          <div><div class="stat" id="libCount">–</div><div class="muted" id="libCountLbl">songs</div></div>
           <div><div class="stat" id="libUpdated" style="font-size:20px;padding-top:10px">–</div><div class="muted">last updated · source <b id="libSource"></b></div></div>
         </div>
+        <div id="regroupBox" class="banner" hidden style="margin-top:12px">🧩 Group song versions so guests see one result per song and votes don't split across versions (one-time update, safe to repeat).
+          <button class="btn" id="regroupBtn" type="button" style="margin-top:8px;min-height:44px">Group song versions</button></div>
+        <p class="muted" style="margin:10px 0 0">Versions of one song (Radio Edit, Extended, Clean/Dirty, Intro, Remastered, feat. …) show up as one song for guests and the couple. Remixes credited to someone else, Live and Acoustic stay separate.</p>
       </div>
       <div class="panel">
         <h3>⬆️ Replace library</h3>

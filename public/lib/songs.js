@@ -1,8 +1,8 @@
 // Shared song-list helpers (ES module). Used by the browser (DJ library upload),
 // the Worker (server-side key computation), and scripts/import-songs.mjs (Node).
 
-export const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .replace(/&/g, ' and ').replace(/\b(feat|ft|featuring)\b\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+export const norm = (s) => { s = String(s ?? '').toLowerCase(); return (/^[\x00-\x7f]*$/.test(s) ? s : s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+  .replace(/&/g, ' and ').replace(/\b(feat|ft|featuring)\b\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim(); };
 
 export const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -20,6 +20,77 @@ export function songKey(title, artist) {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+// ---------- version grouping ----------
+// DJ libraries hold many versions of one song ("Song (Radio Edit)", "Song - Extended Mix",
+// "Song (DJ Intro Clean)", "Song [Remastered 2011]", "Song (feat. X)"). Guests should see ONE
+// result and votes should land on ONE request, so every song also gets a group key:
+//   groupKey = songKey(base title, primary artist)
+// Base title: remove every bracketed tag ( ), [ ], { } and every trailing " - " suffix whose words
+// are ALL generic version words (VERSION_WORDS below, numbers, BPM and Camelot keys), plus any tag
+// or suffix that starts with feat./ft./featuring/with, plus an unbracketed "feat. X" tail.
+// A tag with any other word survives, so remixes/edits credited to someone ("(David Guetta Remix)",
+// "- Kaskade Club Mix"), "(Live)", "(Acoustic)", "(Taylor's Version)" stay separate songs.
+// Primary artist: text before the first feat./ft./featuring/with/&/and/,/x/vs/+/(/; and a leading
+// "The" is dropped, so "Pitbull feat. Ne-Yo", "Pitbull, Ne-Yo" and "Pitbull" all match.
+const VERSION_WORDS = new Set(('radio edit edits edited extended ext xtended club original album single version ver mix mixes ' +
+  'clean cln dirty drty explicit censored uncensored intro outro dj quick hit hits short long main full lp ' +
+  'remaster remastered remasters re mastered master mono stereo acapella acappella cappella capella a instrumental inst ' +
+  'bpm hype transition trans tv official audio video hd hq deluxe bonus track cut vocal super snip quickie mixshow to and no').split(' '));
+const FEAT_START = /^(feat|ft|featuring|with)\b/i;
+const ASCII = /^[\x00-\x7f]*$/;
+const words = (s) => { s = String(s).toLowerCase(); if (!ASCII.test(s)) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); return s.split(/[^a-z0-9]+/).filter(Boolean); };
+const isVersionWord = (w) => VERSION_WORDS.has(w) || /^\d+$/.test(w) || /^\d+(bpm|s)$/.test(w) || /^\d{1,2}[ab]$/.test(w);
+export function isVersionTag(tag) {
+  const t = String(tag).trim();
+  if (FEAT_START.test(t)) return true;
+  const w = words(t);
+  return w.length > 0 && w.every(isVersionWord);
+}
+// Title with version tags removed, original casing kept (used for display and for the group key).
+const MAYBE_TAG = /[([{]|\s[-–—]\s|\b(feat|ft|featuring)\b|bpm/i;
+export function baseTitle(title) {
+  let t = clean(title);
+  if (!MAYBE_TAG.test(t)) return t; // fast path: nothing to strip
+  for (let i = 0; i < 12; i++) {
+    const before = t;
+    t = t.replace(/\s*[([{]([^()[\]{}]*)[)\]}]/g, (m, inner) => (isVersionTag(inner) ? '' : m));
+    t = t.replace(/\s+[-–—]\s+([^-–—]+)$/, (m, tail) => (isVersionTag(tail) ? '' : m));
+    t = t.replace(/\s+(feat\.?|ft\.?|featuring)\s+[^()[\]{}]*$/i, '');
+    t = t.replace(/\s+\d{2,3}\s*bpm$/i, '');
+    t = t.replace(/\s*[-–—]\s*$/, '').trim();
+    if (t === before) break;
+  }
+  return t || clean(title);
+}
+export function primaryArtist(artist) {
+  // "x" is a separator only in lowercase, so "Lil Nas X" stays whole.
+  const a = clean(artist).split(/\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|and)\s+|\s*[&,;+/(]\s*/i)[0]
+    .split(/\s+x\s+/)[0];
+  return norm(a).replace(/^the /, '');
+}
+export const groupKey = (title, artist, base) => songKey(base ?? baseTitle(title), primaryArtist(artist));
+// Pick the version whose title/artist is shown for a group: fewest stripped characters, then
+// alphabetical, so the choice is stable across uploads.
+export function pickVersion(versions) {
+  let best = null; let bestScore = Infinity;
+  for (const v of versions) {
+    const b = v.base || baseTitle(v.title); // stored "base" column saves the regex work on big libraries
+    const score = (v.title.length - b.length) * 1000 + v.title.length + v.artist.length / 1000;
+    if (score < bestScore || (score === bestScore && (v.title + v.artist) < (best.title + best.artist))) { best = v; bestScore = score; }
+  }
+  return best && { title: best.base || baseTitle(best.title), artist: best.artist };
+}
+// Collapse [{title, artist}] into groups: [{gkey, title, artist, versions}]
+export function groupSongs(songs) {
+  const m = new Map();
+  for (const s of songs) {
+    const g = s.gkey || groupKey(s.title, s.artist);
+    if (!m.has(g)) m.set(g, []);
+    m.get(g).push(s);
+  }
+  return [...m].map(([gkey, vs]) => ({ gkey, ...pickVersion(vs), versions: vs.length }));
 }
 
 function splitDelimited(line, d) {
@@ -46,7 +117,7 @@ const ARTIST_COLS = ['artist', 'artists', 'artist name', 'performer'];
  *  - one song per line: "Title - Artist" or "Artist - Title" (-, – or — separators; order auto-detected)
  *  - two tab-separated columns without a header
  *  - CSV/TSV/semicolon/pipe with a header containing title + artist columns
- * Returns { songs: [{title, artist, key}], skipped: [lines], order, format, total }.
+ * Returns { songs: [{title, artist, key, gkey}], skipped: [lines], order, format, total }.
  */
 export function parseSongList(text, { order = 'auto' } = {}) {
   const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
@@ -109,7 +180,7 @@ export function parseSongList(text, { order = 'auto' } = {}) {
     if (!norm(title)) continue;
     const key = songKey(title, artist);
     if (seen.has(key)) continue;
-    seen.add(key); songs.push({ title, artist, key });
+    seen.add(key); songs.push({ title, artist, key, gkey: groupKey(title, artist) });
   }
   return { songs, skipped, order: usedOrder, format, total: raw.length };
 }

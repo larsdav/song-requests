@@ -22,6 +22,10 @@ header.hero{text-align:center;padding:18px 0 10px}
 h1{font-size:clamp(28px,6vw,40px);margin:6px 0 4px;letter-spacing:-.5px;
   background:linear-gradient(90deg,var(--gold),var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
 .sub{color:var(--muted);margin:0;font-size:15px}
+.sub.couple{color:var(--text);font-size:19px;font-weight:800;margin-top:2px;overflow-wrap:anywhere}
+.welcome{margin:8px auto 0;max-width:34ch;color:var(--text);opacity:.9;font-size:15px;line-height:1.4;font-style:italic;overflow-wrap:anywhere}
+.hashtag{margin:8px auto 0;display:table;font:inherit;font-weight:800;font-size:14px;color:var(--gold);background:color-mix(in srgb,var(--gold) 14%,transparent);border:1px solid color-mix(in srgb,var(--gold) 40%,transparent);border-radius:999px;padding:5px 12px;cursor:pointer;overflow-wrap:anywhere;max-width:100%}
+.hashtag[hidden],.welcome[hidden]{display:none}
 .banner{border-radius:12px;padding:10px 14px;margin:14px 0;font-size:14px}
 .banner.sample{background:#3a2a10;border:1px dashed var(--gold);color:#ffe2a8}
 .banner.paused{background:#3d1a2a;border:1px solid var(--pink);color:#ffd0e3}
@@ -103,3 +107,5 @@ footer{color:#7d71a3;text-align:center;font-size:12px;margin-top:28px}
 .badge.played{color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)}
 .badge.skipped{color:var(--muted);font-weight:600}
 .btn.status{background:transparent;color:var(--muted);border:1px solid var(--line)}
+.banner.full{background:#3d1a2a;border:1px solid var(--pink);color:#ffd0e3;margin:0 0 10px}
+h2 .count.full{background:var(--pink);color:#fff}

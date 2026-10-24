@@ -1,6 +1,6 @@
 // Song Requests — Cloudflare Worker (D1 + inlined static assets), multi-event.
 import { ASSETS } from './assets.gen.js';
-import { songKey, clean } from '../public/lib/songs.js';
+import { songKey, clean, groupKey, groupSongs, pickVersion, baseTitle } from '../public/lib/songs.js';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
@@ -10,6 +10,9 @@ const PLAN_RE = /^[a-f0-9]{32}$/;
 const ITEM_RE = /^f?[0-9a-z]{1,13}$/;
 const LOCAL_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 const PLAN_MAX_ITEMS = 150;
+const MUST_LIMIT_DEFAULT = 25;
+const HASHTAG_RE = /^#[\p{L}\p{N}_]{1,40}$/u;
+const WELCOME_MAX = 140;
 const PLAN_NOTE_FIELDS = ['first_dance', 'parent_dances', 'entrance', 'cake', 'last_dance', 'other'];
 const RATE_DEVICE_PER_MIN = 8;
 const RATE_IP_PER_MIN = 40;
@@ -41,6 +44,12 @@ function libTable(meta) {
   const t = meta.library_table || '';
   return LIB_TABLE_RE.test(t) ? t : null;
 }
+// Library schema 2: (gkey, key, title, artist), PRIMARY KEY (gkey, key) WITHOUT ROWID, so a lookup by
+// group key is a primary-key prefix scan and no extra index (= no extra row writes) is needed.
+const libGrouped = (meta) => meta.library_schema === '2';
+const LIB_CREATE = (t) => `CREATE TABLE ${t} (gkey TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', base TEXT NOT NULL DEFAULT '', PRIMARY KEY (gkey, key)) WITHOUT ROWID`;
+// Row for a schema-2 table. "base" = title without version tags, stored so reads need no regex work.
+const libRow = (title, artist) => { const base = baseTitle(title); return [groupKey(title, artist, base), songKey(title, artist), title, artist, base]; };
 
 // ---------- dates / events ----------
 function todayISO(offsetDays = 0) {
@@ -83,9 +92,33 @@ const publicEvent = (e) => {
   return {
     id: e.id, slug: e.slug, name: e.name, date: e.event_date, color: e.theme_color, status: e.status, paused: !!e.paused,
     open_ts: o, close_ts: c, open_label: o ? windowLabel(o, e.event_date) : '', close_label: c ? windowLabel(c, e.event_date) : '',
+    display_name: e.display_name || '', welcome: e.welcome || '', hashtag: e.hashtag || '',
   };
 };
-const djEvent = (e) => ({ ...publicEvent(e), open_local: e.open_local || '', close_local: e.close_local || '', plan_token: e.plan_token || '' });
+const mustLimit = (e) => (e.must_limit === null || e.must_limit === undefined ? MUST_LIMIT_DEFAULT : Number(e.must_limit));
+const djEvent = (e) => ({ ...publicEvent(e), open_local: e.open_local || '', close_local: e.close_local || '', plan_token: e.plan_token || '', must_limit: mustLimit(e) });
+// Guest-facing touches + couple limit. Text is stored as typed (control chars removed) and always
+// rendered with textContent, never as HTML.
+function parseExtras(b, cur) {
+  const out = { display_name: cur.display_name || '', welcome: cur.welcome || '', hashtag: cur.hashtag || '', must_limit: mustLimit(cur) };
+  if (b.display_name !== undefined) out.display_name = clean(b.display_name).slice(0, 80);
+  if (b.welcome !== undefined) {
+    out.welcome = clean(b.welcome);
+    if (out.welcome.length > WELCOME_MAX) return { error: `Welcome line: ${WELCOME_MAX} characters max` };
+  }
+  if (b.hashtag !== undefined) {
+    let h = clean(b.hashtag).replace(/\s+/g, '');
+    if (h && !h.startsWith('#')) h = '#' + h;
+    if (h && !HASHTAG_RE.test(h)) return { error: 'Hashtag: letters, numbers and _ only (e.g. #RogersWedding)' };
+    out.hashtag = h;
+  }
+  if (b.must_limit !== undefined && b.must_limit !== '') {
+    const n = Number(b.must_limit);
+    if (!Number.isInteger(n) || n < 0 || n > PLAN_MAX_ITEMS) return { error: `Must Play limit: 0 (unlimited) to ${PLAN_MAX_ITEMS}` };
+    out.must_limit = n;
+  }
+  return out;
+}
 function newToken() {
   const b = new Uint8Array(16); crypto.getRandomValues(b);
   return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -127,7 +160,10 @@ async function requireDJ(request, env) {
 }
 
 // ---------- caches ----------
-const libCacheKey = (url, version) => new Request(new URL(`/__libcache/${version}`, url).toString());
+// LIB_FORMAT changes whenever the /api/library JSON shape or keys change, so cached copies from an
+// older deploy are never served (g2 = grouped songs with a version count).
+const LIB_FORMAT = 'g2';
+const libCacheKey = (url, version) => new Request(new URL(`/__libcache/${LIB_FORMAT}-${version}`, url).toString());
 const evCacheKey = (url, slug) => new Request(new URL(`/__evcache/${slug}`, url).toString());
 async function purgeEvent(url, slug) { try { await caches.default.delete(evCacheKey(url, slug)); } catch {} }
 
@@ -135,16 +171,18 @@ async function purgeEvent(url, slug) { try { await caches.default.delete(evCache
 async function library(request, env, ctx) {
   const meta = await getMeta(env.DB);
   const version = meta.library_version || '0';
-  const etag = `"lib-${version}"`;
+  const etag = `"lib-${LIB_FORMAT}-${version}"`;
   if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { etag } });
   const cacheKey = libCacheKey(request.url, version);
   let res = await caches.default.match(cacheKey);
   if (!res) {
     const t = libTable(meta);
-    const rows = t ? (await env.DB.prepare(`SELECT key, title, artist FROM ${t}`).all()).results : [];
+    const rows = t ? (await env.DB.prepare(libGrouped(meta) ? `SELECT gkey, title, artist, base FROM ${t}` : `SELECT title, artist FROM ${t}`).all()).results : [];
+    // Guests see one entry per song: [groupKey, display title, display artist, number of versions].
+    const groups = groupSongs(rows).sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
     const body = JSON.stringify({
-      version, source: meta.library_source || '', count: rows.length, updated: Number(meta.library_updated || 0),
-      songs: rows.map((r) => [r.key, r.title, r.artist]),
+      version, source: meta.library_source || '', count: groups.length, versions: rows.length, updated: Number(meta.library_updated || 0),
+      songs: groups.map((g) => [g.gkey, g.title, g.artist, g.versions]),
     });
     res = new Response(body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=86400', etag } });
     ctx.waitUntil(caches.default.put(cacheKey, res.clone()));
@@ -155,10 +193,18 @@ async function library(request, env, ctx) {
   return out;
 }
 
-async function findSong(db, meta, key) {
+// A "song" everywhere (requests, votes, Do Not Play, Must Play) is a version group.
+async function groupVersions(db, meta, gkey) {
   const t = libTable(meta);
-  if (!t || !KEY_RE.test(key)) return null;
-  return db.prepare(`SELECT key, title, artist FROM ${t} WHERE key = ?`).bind(key).first();
+  if (!t || !KEY_RE.test(gkey)) return [];
+  if (libGrouped(meta)) return (await db.prepare(`SELECT key, title, artist, base FROM ${t} WHERE gkey = ? ORDER BY title`).bind(gkey).all()).results;
+  // Old (pre-grouping) table until the DJ runs the one-time regroup: full scan.
+  return (await db.prepare(`SELECT key, title, artist FROM ${t}`).all()).results.filter((r) => groupKey(r.title, r.artist) === gkey);
+}
+async function findSong(db, meta, gkey) {
+  const vs = await groupVersions(db, meta, gkey);
+  if (!vs.length) return null;
+  return { key: gkey, ...pickVersion(vs), versions: vs.length };
 }
 
 // ---------- guest API ----------
@@ -222,15 +268,13 @@ async function vote(request, env, slug) {
   const since = now - 60_000;
   const t = libTable(meta);
   if (!t) return json({ error: 'The song library is empty.' }, 404);
-  const [songR, dnpR, mineR, reqR, rateD, rateI] = await db.batch([
-    db.prepare(`SELECT key, title, artist FROM ${t} WHERE key = ?`).bind(key),
+  const [song, [dnpR, mineR, reqR, rateD, rateI]] = await Promise.all([findSong(db, meta, key), db.batch([
     db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     db.prepare('SELECT 1 FROM votes WHERE event_id = ? AND song_key = ? AND device = ?').bind(ev.id, key, device),
     db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE device = ? AND created_at > ?').bind(device, since),
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ?').bind(ip, since),
-  ]);
-  const song = songR.results[0];
+  ])]);
   if (!song) return json({ error: 'Song not found in the library' }, 404);
   if (dnpR.results.length) return json({ error: "Sorry, the DJ isn't taking requests for that one tonight." }, 403);
   if (mineR.results.length) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
@@ -290,12 +334,15 @@ async function createEvent(request, env) {
   if (!validColor(color)) return json({ error: 'Color must be #rrggbb' }, 400);
   const w = parseWindow(b, {});
   if (w.error) return json({ error: w.error }, 400);
+  const x = parseExtras(b, {});
+  if (x.error) return json({ error: x.error }, 400);
   let slug = b.slug ? String(b.slug).toLowerCase() : slugify(name);
   if (!SLUG_RE.test(slug)) return json({ error: 'Link name: lowercase letters, numbers and dashes only' }, 400);
   slug = await uniqueSlug(env.DB, slug);
   const now = Date.now();
-  const r = await env.DB.prepare(`INSERT INTO events (slug, name, event_date, theme_color, status, paused, created_at, updated_at, open_local, close_local, plan_token)
-                                  VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?) RETURNING *`).bind(slug, name, date, color, now, now, w.open, w.close, newToken()).first();
+  const r = await env.DB.prepare(`INSERT INTO events (slug, name, event_date, theme_color, status, paused, created_at, updated_at, open_local, close_local, plan_token, display_name, welcome, hashtag, must_limit)
+                                  VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+    .bind(slug, name, date, color, now, now, w.open, w.close, newToken(), x.display_name, x.welcome, x.hashtag, x.must_limit).first();
   return json({ ok: true, event: djEvent(r) });
 }
 
@@ -310,15 +357,19 @@ async function updateEvent(request, env, ev) {
   if (b.paused !== undefined) next.paused = b.paused ? 1 : 0;
   const w = parseWindow(b, ev);
   if (w.error) return json({ error: w.error }, 400);
+  const x = parseExtras(b, ev);
+  if (x.error) return json({ error: x.error }, 400);
   if (b.slug !== undefined && b.slug !== ev.slug) {
     const s = String(b.slug).toLowerCase();
     if (!SLUG_RE.test(s)) return json({ error: 'Link name: lowercase letters, numbers and dashes only' }, 400);
     if (await env.DB.prepare('SELECT 1 FROM events WHERE slug = ? AND id <> ?').bind(s, ev.id).first()) return json({ error: 'That link name is taken' }, 409);
     next.slug = s;
   }
-  const r = await env.DB.prepare(`UPDATE events SET name = ?, event_date = ?, theme_color = ?, status = ?, paused = ?, slug = ?, open_local = ?, close_local = ?, updated_at = ?
+  const r = await env.DB.prepare(`UPDATE events SET name = ?, event_date = ?, theme_color = ?, status = ?, paused = ?, slug = ?, open_local = ?, close_local = ?,
+                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, updated_at = ?
                                   WHERE id = ? RETURNING *`)
-    .bind(next.name, next.event_date, next.theme_color, next.status, next.paused, next.slug, w.open, w.close, Date.now(), ev.id).first();
+    .bind(next.name, next.event_date, next.theme_color, next.status, next.paused, next.slug, w.open, w.close,
+      x.display_name, x.welcome, x.hashtag, x.must_limit, Date.now(), ev.id).first();
   await purgeEvent(request.url, ev.slug);
   if (next.slug !== ev.slug) await purgeEvent(request.url, next.slug);
   return json({ ok: true, event: djEvent(r) });
@@ -413,7 +464,9 @@ async function planData(env, ev) {
 async function planGet(env, ev) {
   // Couple view: event basics + their lists. No guest requests, notes from guests, or DJ data.
   const d = await planData(env, ev);
-  return json({ event: { name: ev.name, date: ev.event_date, color: ev.theme_color, status: ev.status }, ...d, limits: { items: PLAN_MAX_ITEMS } },
+  const lim = mustLimit(ev);
+  return json({ event: { name: ev.name, display_name: ev.display_name || '', date: ev.event_date, color: ev.theme_color, status: ev.status }, ...d,
+    limits: { items: PLAN_MAX_ITEMS, must: lim, must_used: d.must.length } },
     200, { 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
 }
 async function planMust(request, env, ev) {
@@ -435,13 +488,23 @@ async function planMust(request, env, ev) {
   } else {
     const title = cleanNote(b.title || '').slice(0, 120), artist = cleanNote(b.artist || '').slice(0, 120);
     if (!title) return json({ error: 'Song title is required' }, 400);
-    item = { key: 'f' + songKey(title, artist), title, artist, in_library: 0 };
+    // Typed songs that are really in the library (any version) become library items; the rest are
+    // keyed by group key too, so "Song (Clean)" and "Song" typed twice count once.
+    const gk = groupKey(title, artist);
+    const lib = await findSong(db, await getMeta(db), gk);
+    item = lib ? { key: lib.key, title: lib.title, artist: lib.artist, in_library: 1 } : { key: 'f' + gk, title, artist, in_library: 0 };
   }
-  const [cnt, blocked] = await db.batch([
+  const [cnt, blocked, have] = await db.batch([
     db.prepare('SELECT COUNT(*) AS n FROM must_play WHERE event_id = ?').bind(ev.id),
     db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, item.key),
+    db.prepare('SELECT 1 FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, item.key),
   ]);
-  if (cnt.results[0].n >= PLAN_MAX_ITEMS) return json({ error: `Up to ${PLAN_MAX_ITEMS} Must Play songs` }, 400);
+  const n = cnt.results[0].n, lim = mustLimit(ev);
+  // Editing the note on a song already on the list is always allowed; adding counts toward the limit.
+  if (!have.results.length) {
+    if (lim && n >= lim) return json({ error: `Your Must Play list is full (${lim} songs). Remove one to add another.`, limit: lim }, 409);
+    if (n >= PLAN_MAX_ITEMS) return json({ error: `Up to ${PLAN_MAX_ITEMS} Must Play songs` }, 400);
+  }
   if (blocked.results.length) return json({ error: "That song is on the Do Not Play list. Remove it there first." }, 409);
   await db.prepare(`INSERT INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at) VALUES (?, ?, ?, ?, ?, ?, 'couple', ?)
                     ON CONFLICT(event_id, item_key) DO UPDATE SET note = excluded.note`)
@@ -515,7 +578,8 @@ async function exportCSV(env, ev) {
 // ---------- DJ: library upload (begin -> chunk* -> commit) ----------
 async function libraryStatus(env) {
   const m = await getMeta(env.DB);
-  return { count: Number(m.library_count || 0), updated: Number(m.library_updated || 0), source: m.library_source || '', version: m.library_version };
+  return { count: Number(m.library_count || 0), groups: Number(m.library_groups || 0), grouped: libGrouped(m) || !libTable(m),
+    updated: Number(m.library_updated || 0), source: m.library_source || '', version: m.library_version };
 }
 async function libraryBegin(env) {
   const db = env.DB;
@@ -525,13 +589,13 @@ async function libraryBegin(env) {
   const { results } = await db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'songs_[0-9]*'`).all();
   for (const r of results) if (r.name !== current && LIB_TABLE_RE.test(r.name)) await db.prepare(`DROP TABLE ${r.name}`).run();
   const table = `songs_${Date.now()}`;
-  await db.prepare(`CREATE TABLE ${table} (key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '') WITHOUT ROWID`).run();
+  await db.prepare(LIB_CREATE(table)).run();
   return json({ ok: true, uploadId: table });
 }
 async function libraryChunk(request, env) {
   const b = await readJSON(request);
   if (!b || !LIB_TABLE_RE.test(String(b.uploadId)) || !Array.isArray(b.songs)) return json({ error: 'Bad chunk' }, 400);
-  if (b.songs.length > 5000) return json({ error: 'Max 5000 songs per chunk' }, 413);
+  if (b.songs.length > 1000) return json({ error: 'Max 1000 songs per chunk' }, 413); // keeps CPU per request small
   const exists = await env.DB.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).bind(b.uploadId).first();
   if (!exists) return json({ error: 'Upload not found — start again' }, 404);
   const rows = [];
@@ -539,13 +603,105 @@ async function libraryChunk(request, env) {
     const title = clean(Array.isArray(s) ? s[0] : s.title).slice(0, 300);
     const artist = clean(Array.isArray(s) ? s[1] : s.artist).slice(0, 300);
     if (!title) continue;
-    rows.push([songKey(title, artist), title, artist]); // key computed server-side
+    rows.push(libRow(title, artist)); // keys computed server-side
   }
-  // One statement per chunk: the rows travel as a single JSON parameter (D1 allows 100 bound params/statement).
-  const r = await env.DB.prepare(`INSERT OR IGNORE INTO ${b.uploadId} (key, title, artist)
-      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?)`)
-    .bind(JSON.stringify(rows)).run();
+  const r = await insertLibRows(env.DB, b.uploadId, rows);
   return json({ ok: true, received: b.songs.length, inserted: r.meta.changes, rowsWritten: r.meta.rows_written });
+}
+// One statement per chunk: the rows travel as a single JSON parameter (D1 allows 100 bound params/statement).
+function insertLibRows(db, table, rows) {
+  return db.prepare(`INSERT OR IGNORE INTO ${table} (gkey, key, title, artist, base)
+      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]') FROM json_each(?)`)
+    .bind(JSON.stringify(rows)).run();
+}
+async function switchLibrary(db, table, source) {
+  const meta = await getMeta(db);
+  const old = libTable(meta);
+  const { n } = await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first();
+  const { g } = await db.prepare(`SELECT COUNT(DISTINCT gkey) AS g FROM ${table}`).first();
+  const now = Date.now();
+  await setMeta(db, { library_table: table, library_version: String(now), library_count: String(n), library_groups: String(g),
+    library_updated: String(now), library_source: source, library_schema: '2' });
+  if (old && old !== table) await db.prepare(`DROP TABLE IF EXISTS ${old}`).run();
+  return { count: n, groups: g, updated: now, version: String(now) };
+}
+// Move requests / votes / Do Not Play / Must Play rows onto group keys. Idempotent: rows already on
+// their group key are untouched, and versions that collapse into one song are merged (votes are
+// recounted; a phone that voted for two versions keeps one vote).
+async function regroupEventData(db) {
+  const [reqs, dnps, musts] = await db.batch([
+    db.prepare(`SELECT DISTINCT song_key AS k, title, artist FROM requests`),
+    db.prepare(`SELECT DISTINCT song_key AS k, title, artist FROM do_not_play`),
+    db.prepare(`SELECT DISTINCT item_key AS k, title, artist, in_library FROM must_play`),
+  ]);
+  const map = (rows) => {
+    const m = new Map();
+    for (const r of rows.results) {
+      const g = (r.in_library === 0 ? 'f' : '') + groupKey(r.title, r.artist); // free-text items keep their 'f' prefix
+      if (g !== r.k) m.set(r.k, [r.k, g]);
+    }
+    return [...m.values()];
+  };
+  const R = map(reqs), D = map(dnps), M = map(musts);
+  const stmts = [];
+  if (R.length) {
+    const j = JSON.stringify(R);
+    stmts.push(
+      db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)
+        SELECT r.event_id, json_extract(j.value, '$[1]'), r.title, r.artist, r.status, 0, r.created_at, r.updated_at
+        FROM requests r JOIN json_each(?1) j ON r.song_key = json_extract(j.value, '$[0]') WHERE true
+        ON CONFLICT(event_id, song_key) DO UPDATE SET created_at = min(requests.created_at, excluded.created_at)`).bind(j),
+      db.prepare(`INSERT OR IGNORE INTO votes (event_id, song_key, device, ip, note, created_at)
+        SELECT v.event_id, json_extract(j.value, '$[1]'), v.device, v.ip, v.note, v.created_at
+        FROM votes v JOIN json_each(?1) j ON v.song_key = json_extract(j.value, '$[0]')`).bind(j),
+      db.prepare(`DELETE FROM votes WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j),
+      db.prepare(`DELETE FROM requests WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j),
+      db.prepare(`UPDATE requests SET votes = (SELECT COUNT(*) FROM votes v WHERE v.event_id = requests.event_id AND v.song_key = requests.song_key)
+        WHERE song_key IN (SELECT json_extract(value, '$[1]') FROM json_each(?1))`).bind(j));
+  }
+  if (D.length) {
+    const j = JSON.stringify(D);
+    stmts.push(
+      db.prepare(`INSERT OR IGNORE INTO do_not_play (event_id, song_key, title, artist, created_at, source)
+        SELECT d.event_id, json_extract(j.value, '$[1]'), d.title, d.artist, d.created_at, d.source
+        FROM do_not_play d JOIN json_each(?1) j ON d.song_key = json_extract(j.value, '$[0]')`).bind(j),
+      db.prepare(`DELETE FROM do_not_play WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j));
+  }
+  if (M.length) {
+    const j = JSON.stringify(M);
+    stmts.push(
+      db.prepare(`INSERT OR IGNORE INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at)
+        SELECT m.event_id, json_extract(j.value, '$[1]'), m.title, m.artist, m.in_library, m.note, m.source, m.created_at
+        FROM must_play m JOIN json_each(?1) j ON m.item_key = json_extract(j.value, '$[0]')`).bind(j),
+      db.prepare(`DELETE FROM must_play WHERE item_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j));
+  }
+  if (stmts.length) await db.batch(stmts); // one transaction
+  return { requests: R.length, dnp: D.length, must: M.length };
+}
+// One-time upgrade (and safe re-run): copy a pre-grouping library table into a schema-2 table with
+// group keys, switch to it, and move event data onto group keys. Costs one row write per song.
+async function libraryRegroup(env) {
+  const db = env.DB;
+  const meta = await getMeta(db);
+  const t = libTable(meta);
+  let lib = null;
+  if (t && !libGrouped(meta)) {
+    const rows = (await db.prepare(`SELECT title, artist FROM ${t}`).all()).results;
+    // In-place conversion runs in one request; very large old libraries should be re-uploaded instead.
+    if (rows.length > 3000) return json({ error: `Your library has ${rows.length.toLocaleString()} songs. Re-upload it in the Library tab to group versions (same file is fine).` }, 409);
+    const table = `songs_${Date.now()}`;
+    await db.prepare(LIB_CREATE(table)).run();
+    const out = rows.map((r) => libRow(r.title, r.artist));
+    for (let i = 0; i < out.length; i += 1000) await insertLibRows(db, table, out.slice(i, i + 1000));
+    lib = await switchLibrary(db, table, meta.library_source || 'upload');
+  }
+  const moved = await regroupEventData(db);
+  return json({ ok: true, converted: !!lib, library: lib || await libraryStatus(env), moved });
+}
+async function versionsFor(env, gkey) {
+  const db = env.DB;
+  const vs = await groupVersions(db, await getMeta(db), gkey);
+  return json({ key: gkey, versions: vs.map((v) => ({ title: v.title, artist: v.artist })) });
 }
 async function libraryCommit(request, env) {
   const b = await readJSON(request);
@@ -555,14 +711,11 @@ async function libraryCommit(request, env) {
   if (!exists) return json({ error: 'Upload not found' }, 404);
   const { n } = await db.prepare(`SELECT COUNT(*) AS n FROM ${b.uploadId}`).first();
   if (!n) return json({ error: 'No songs were uploaded' }, 400);
-  const meta = await getMeta(db);
-  const old = libTable(meta);
-  const now = Date.now();
   const source = clean(b.source || 'upload').slice(0, 40) || 'upload';
-  await setMeta(db, { library_table: b.uploadId, library_version: String(now), library_count: String(n), library_updated: String(now), library_source: source });
-  if (old && old !== b.uploadId) await db.prepare(`DROP TABLE IF EXISTS ${old}`).run();
+  const lib = await switchLibrary(db, b.uploadId, source);
   await db.prepare('DROP TABLE IF EXISTS songs').run(); // v1 legacy table
-  return json({ ok: true, count: n, updated: now, source, version: String(now) });
+  const moved = await regroupEventData(db);
+  return json({ ok: true, ...lib, source, moved });
 }
 
 // ---------- pages ----------
@@ -642,6 +795,9 @@ export default {
         if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);
         if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
         if (p === '/api/dj/library/commit' && m === 'POST') return libraryCommit(request, env);
+        if (p === '/api/dj/library/regroup' && m === 'POST') return libraryRegroup(env);
+        const vm = p.match(/^\/api\/dj\/versions\/([0-9a-z]{1,13})$/);
+        if (vm && m === 'GET') return versionsFor(env, vm[1]);
         if ((mm = p.match(/^\/api\/dj\/events\/(\d+)(\/[a-z.-]+)?$/))) {
           const ev = await env.DB.prepare('SELECT * FROM events WHERE id = ?').bind(Number(mm[1])).first();
           if (!ev) return json({ error: 'Event not found' }, 404);

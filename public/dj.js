@@ -3,7 +3,7 @@ import { parseSongList } from '/lib/songs.js';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
-const CHUNK = 2500;
+const CHUNK = 500;
 
 let token = localStorage.getItem('sr_dj_token') || '';
 let tab = 'queue';
@@ -12,7 +12,13 @@ let eventId = Number(sessionStorage.getItem('sr_dj_event')) || null;
 let data = { requests: [] };
 let dnpItems = [];
 let plan = null; // { eventId, must, dnp, notes }
-let library = null; // [{key,title,artist,nt,na}]
+let library = null; // [{key,title,artist,v,nt,na}] one entry per song (version group)
+let libByKey = new Map();
+// "3 versions" chip: tap to list the files behind a grouped song.
+function verChip(key) {
+  const n = libByKey.get(key)?.v || 0;
+  return n > 1 ? `<button type="button" class="vers" data-vers="${esc(key)}">${n} versions ▾</button><ul class="verlist" hidden></ul>` : '';
+}
 let timer;
 let editingId = null;
 let eventsLoaded = false;
@@ -87,6 +93,7 @@ async function showMain() {
   $('loginView').hidden = true; $('mainView').hidden = false;
   try { await loadEvents(); } catch (e) { if (e.message === 'unauthorized') return; }
   refresh();
+  ensureLibrary().then(() => { render(); renderMust(); }).catch(() => {}); // for version counts
   clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
   updateUnlockChip();
 }
@@ -157,14 +164,17 @@ function resetEventForm() {
   editingId = null;
   $('eventForm').reset();
   $('evNoColor').checked = true; $('evColor').value = '#f5c66b';
+  $('evMustLimit').value = '25'; $('evWelcomeN').textContent = '0/140';
   $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
   $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
   $('planBox').hidden = true;
 }
 $('evCancel').onclick = resetEventForm;
+$('evWelcome').addEventListener('input', () => { $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`; });
 $('eventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value };
+  const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value,
+    display_name: $('evDisplay').value.trim(), welcome: $('evWelcome').value.trim(), hashtag: $('evHashtag').value.trim(), must_limit: $('evMustLimit').value === '' ? 25 : Number($('evMustLimit').value) };
   const slug = $('evSlug').value.trim().toLowerCase();
   if (slug || editingId) body.slug = slug || undefined;
   try {
@@ -186,6 +196,8 @@ $('eventList').addEventListener('click', async (e) => {
     $('evName').value = ev.name; $('evDate').value = ev.date; $('evSlug').value = ev.slug;
     $('evNoColor').checked = !ev.color; if (ev.color) $('evColor').value = ev.color;
     $('evOpen').value = ev.open_local || ''; $('evClose').value = ev.close_local || '';
+    $('evDisplay').value = ev.display_name || ''; $('evWelcome').value = ev.welcome || ''; $('evHashtag').value = ev.hashtag || '';
+    $('evMustLimit').value = String(ev.must_limit ?? 25); $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`;
     $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev);
     $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
     $('evHint').textContent = 'Changing the guest link name breaks QR cards you already printed for this event.';
@@ -208,7 +220,7 @@ function render() {
   $('nMust').textContent = plan && plan.eventId === eventId ? `(${plan.must.length})` : '';
   $('nowPanel').hidden = !(tab === 'queue' && nowRow);
   if (nowRow) $('nowPanel').innerHTML = `<div class="item" style="background:none;border:0;padding:0">
-      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}</div>
+      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}</div>${verChip(nowRow.key)}
         ${nowRow.notes.length ? `<div class="notes">${nowRow.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}</div>
       <div class="acts"><button class="btn play" data-a="played" data-key="${esc(nowRow.key)}">✓ Done</button><button class="btn skip" data-a="undo" data-key="${esc(nowRow.key)}">↩ Back to queue</button></div></div>`;
   $('pause').checked = !!(ev && ev.paused);
@@ -222,7 +234,7 @@ function render() {
       <div class="votes">${r.votes}<small>vote${r.votes == 1 ? '' : 's'}</small></div>
       <div class="meta">
         <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}</div>
-        <div class="a">${esc(r.artist)}</div>
+        <div class="a">${esc(r.artist)}</div>${verChip(r.key)}
         <div class="when">requested ${ago(r.created_at)}</div>
         ${r.notes.length ? `<div class="notes">${r.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}
       </div>
@@ -301,7 +313,8 @@ async function ensureLibrary(force) {
   if (library && !force) return library;
   const r = await fetch('/api/library', { cache: force ? 'no-cache' : 'default' });
   const j = await r.json();
-  library = j.songs.map(([key, title, artist]) => ({ key, title, artist, nt: norm(title), na: norm(artist) }));
+  library = j.songs.map(([key, title, artist, v]) => ({ key, title, artist, v: v || 1, nt: norm(title), na: norm(artist) }));
+  libByKey = new Map(library.map((s) => [s.key, s]));
   $('sampleBanner').hidden = j.source !== 'sample';
   return library;
 }
@@ -320,7 +333,7 @@ function renderDnpResults() {
   const blocked = new Set(dnpItems.map((d) => d.key));
   const res = library.filter((s) => terms.every((t) => (s.nt + ' ' + s.na).includes(t))).slice(0, 15);
   $('dnpResults').innerHTML = res.length ? res.map((s) => `
-    <li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>
+    <li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div>${verChip(s.key)}</div>
       <div class="acts">${blocked.has(s.key) ? '<button class="btn" disabled>Blocked</button>' : `<button class="btn danger" data-dnp="add" data-key="${esc(s.key)}">🚫 Block</button>`}</div></li>`).join('')
     : '<li class="empty">No match in the library.</li>';
 }
@@ -345,7 +358,7 @@ function renderMust() {
   const lib = new Set((library || []).map((s) => s.key));
   $('mustList').innerHTML = plan.must.length ? plan.must.map((m) => `
     <li class="item"><div class="meta"><div class="t">⭐ ${esc(m.title)}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
-      <div class="a">${esc(m.artist || '—')}</div>${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
+      <div class="a">${esc(m.artist || '—')}</div>${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
       <div class="acts"><button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`).join('')
     : '<li class="empty">No Must Play songs yet. Share the planning link with the couple.</li>';
 }
@@ -375,10 +388,32 @@ document.addEventListener('click', async (e) => {
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/dj-sw.js', { scope: '/dj' }).catch(() => {});
 
 // ---------- library upload ----------
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-vers]'); if (!b) return;
+  const ul = b.nextElementSibling;
+  if (!ul.hidden) { ul.hidden = true; return; }
+  try {
+    const j = await api(`/api/dj/versions/${encodeURIComponent(b.dataset.vers)}`);
+    ul.innerHTML = j.versions.map((v) => `<li>${esc(v.title)} <span style="opacity:.7">· ${esc(v.artist)}</span></li>`).join('');
+    ul.hidden = false;
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+});
+$('regroupBtn').onclick = async () => {
+  $('regroupBtn').disabled = true;
+  try {
+    const j = await api('/api/dj/library/regroup', { method: 'POST' });
+    toast(`Grouped: ${j.library.groups.toLocaleString()} songs from ${j.library.count.toLocaleString()} versions`);
+    library = null; await ensureLibrary(true); loadLibraryStatus(); refresh();
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  $('regroupBtn').disabled = false;
+};
 async function loadLibraryStatus() {
   try {
     const s = await api('/api/dj/library');
-    $('libCount').textContent = s.count.toLocaleString();
+    const g = s.grouped && s.groups;
+    $('libCount').textContent = (g ? s.groups : s.count).toLocaleString();
+    $('libCountLbl').textContent = g && s.groups !== s.count ? `songs (${s.count.toLocaleString()} versions)` : 'songs';
+    $('regroupBox').hidden = !!s.grouped;
     $('libUpdated').textContent = s.updated ? new Date(s.updated).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never';
     $('libSource').textContent = s.source || '—';
   } catch {}
@@ -391,7 +426,7 @@ async function parseSelected() {
   parsed = parseSongList(text, { order: $('libOrder').value });
   const sample = parsed.songs.slice(0, 5).map((s) => `<li><b>${esc(s.title)}</b> — ${esc(s.artist)}</li>`).join('');
   $('libPreview').innerHTML = parsed.songs.length
-    ? `<b>${parsed.songs.length.toLocaleString()}</b> unique songs found in <b>${esc(f.name)}</b> (${parsed.total.toLocaleString()} rows, ${parsed.skipped.length} unreadable lines skipped). Read as: <b>${esc(parsed.order)}</b>. Check that titles and artists aren't swapped:<ul>${sample}</ul>`
+    ? `<b>${parsed.songs.length.toLocaleString()}</b> unique tracks found in <b>${esc(f.name)}</b>, <b>${new Set(parsed.songs.map((x) => x.gkey)).size.toLocaleString()}</b> songs once versions are grouped (${parsed.total.toLocaleString()} rows, ${parsed.skipped.length} unreadable lines skipped). Read as: <b>${esc(parsed.order)}</b>. Check that titles and artists aren't swapped:<ul>${sample}</ul>`
     : `No songs found in ${esc(f.name)}. Expected one “Artist - Title” per line or a CSV with Title and Artist columns.`;
   $('libUpload').disabled = !parsed.songs.length;
 }

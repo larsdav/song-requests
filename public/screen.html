@@ -17,7 +17,10 @@
                   radial-gradient(ellipse at 100% 100%,rgba(255,111,174,.18),transparent 50%),var(--bg)}
   /* Sized in vh/vw so it reads the same on a 720p projector and a 4K TV. */
   .stage{height:100vh;display:grid;grid-template-columns:1fr 34vw;grid-template-rows:auto minmax(0,1fr) auto;gap:calc(2.2*var(--u)) 3vw;padding:calc(4*var(--u)) 3.5vw calc(3*var(--u))}
-  header{grid-column:1/3;display:flex;align-items:baseline;gap:2vw}
+  header{grid-column:1/3;display:flex;flex-wrap:wrap;align-items:baseline;column-gap:2vw;min-width:0}
+  header .welcome{flex-basis:100%;order:9;margin-top:calc(.6*var(--u));font-size:calc(2.8*var(--u));color:var(--text);opacity:.85;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hashtag{font-size:calc(4*var(--u));font-weight:900;color:var(--accent);margin-top:calc(1.2*var(--u));overflow-wrap:anywhere;text-align:center}
+  .hashtag small{display:block;font-size:calc(2*var(--u));font-weight:600;color:var(--muted);letter-spacing:.04em}
   header h1{margin:0;font-size:calc(6.2*var(--u));letter-spacing:-.02em;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   header .date{font-size:calc(3*var(--u));color:var(--muted);white-space:nowrap}
   header .live{margin-left:auto;font-size:calc(2.4*var(--u));color:var(--muted);display:flex;align-items:center;gap:calc(1*var(--u));white-space:nowrap}
@@ -62,7 +65,9 @@
   @media (prefers-reduced-motion:reduce){.eq i{animation:none;height:calc(5*var(--u))}}
   @media (max-aspect-ratio:1/1){
     .stage{grid-template-columns:1fr;grid-template-rows:auto auto minmax(0,1fr) auto}
-    .right{grid-row:2;flex-direction:row;justify-content:flex-start;text-align:left}
+    .right{grid-row:2;flex-direction:row;flex-wrap:wrap;justify-content:flex-start;text-align:left}
+    .hashtag{flex-basis:100%;text-align:left;margin-top:0;font-size:calc(4.6*var(--u))}
+    .hashtag small{display:inline;margin-left:calc(1.5*var(--u))}
     .left{grid-row:3}
     .qrbox{width:calc(30*var(--u));flex:none;padding:calc(1.4*var(--u))}
     .scan{font-size:calc(4.4*var(--u))}
@@ -78,6 +83,7 @@
   <header>
     <h1 id="name">Request a Song</h1><span class="date" id="date"></span>
     <span class="live"><span class="dot" id="dot"></span><span id="clock"></span></span>
+    <div class="welcome" id="welcome" hidden></div>
   </header>
   <div class="left">
     <div class="now" id="now" hidden>
@@ -90,6 +96,7 @@
   <div class="right">
     <div class="qrbox" id="qr"></div>
     <div class="scan">Scan to request a song 🎶<small>Search the DJ's library · upvote favorites</small></div>
+    <div class="hashtag" id="hashtagBox" hidden><span id="hashtag"></span><small>Share your photos</small></div>
     <div class="state" id="state" hidden></div>
     <div class="url" id="url"></div>
   </div>

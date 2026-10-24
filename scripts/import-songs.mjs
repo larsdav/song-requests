@@ -35,7 +35,7 @@ async function call(path, body, token) {
 const { token } = await call('/api/dj/login', { password: process.env.DJ_PASSWORD });
 const { uploadId } = await call('/api/dj/library/begin', {}, token);
 const rows = parsed.songs.map((s) => [s.title, s.artist]);
-const CHUNK = Number(opt('chunk', 2500));
+const CHUNK = Number(opt('chunk', 500));
 for (let i = 0; i < rows.length; i += CHUNK) {
   await call('/api/dj/library/chunk', { uploadId, songs: rows.slice(i, i + CHUNK) }, token);
   process.stdout.write(`\r  uploaded ${Math.min(i + CHUNK, rows.length)}/${rows.length}`);

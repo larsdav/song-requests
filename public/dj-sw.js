@@ -1,6 +1,6 @@
 // DJ Booth service worker: caches the app shell only, so the installed app opens fast and offline.
 // Never touches /api/* — requests, votes and the library always come live from the network.
-const CACHE = 'dj-shell-v3';
+const CACHE = 'dj-shell-v4';
 const SHELL = ['/dj', '/dj.js', '/app.css', '/lib/songs.js', '/dj.webmanifest', '/icons/icon-192.png', '/icon.svg'];
 
 self.addEventListener('install', (e) => {

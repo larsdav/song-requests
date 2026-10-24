@@ -1,4 +1,4 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v3
+-- Song Requests schema (Cloudflare D1 / SQLite) — v4
 -- Fresh install: run this file. Upgrading: run migrations/0002_multi_event.sql (from v1) then 0003_round2.sql (from v2).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
@@ -15,16 +15,23 @@ CREATE TABLE IF NOT EXISTS events (
   open_local TEXT NOT NULL DEFAULT '',    -- request window, America/Chicago "YYYY-MM-DDTHH:MM" ('' = no limit)
   close_local TEXT NOT NULL DEFAULT '',
   plan_token TEXT NOT NULL DEFAULT '',    -- couple planning link /p/<token> (128-bit random hex)
-  plan_notes TEXT NOT NULL DEFAULT ''     -- JSON {first_dance, ...} from the couple
+  plan_notes TEXT NOT NULL DEFAULT '',    -- JSON {first_dance, ...} from the couple
+  display_name TEXT NOT NULL DEFAULT '',  -- couple names as guests see them ('' = use name)
+  welcome TEXT NOT NULL DEFAULT '',       -- short welcome line, max 140 chars
+  hashtag TEXT NOT NULL DEFAULT '',       -- e.g. #RogersWedding ('' = none)
+  must_limit INTEGER NOT NULL DEFAULT 25  -- couple's Must Play limit (0 = unlimited)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 
 -- The shared song library lives in a versioned table named in meta.library_table
 -- (e.g. songs_1792811442938), created per upload:
---   CREATE TABLE songs_<ts> (key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
--- WITHOUT ROWID + key PK means one row write per song (no secondary index), and the old
--- table is dropped instead of row-deleted, so replacing a 35k library costs ~35k of the free
--- tier's 100k rows-written/day. key = songKey(title, artist) from public/lib/songs.js.
+--   CREATE TABLE songs_<ts> (gkey TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+--     artist TEXT NOT NULL DEFAULT '', base TEXT NOT NULL DEFAULT '', PRIMARY KEY (gkey, key)) WITHOUT ROWID;
+-- (meta.library_schema = '2'.) WITHOUT ROWID + composite PK means one row write per song (no
+-- secondary index), lookups by group key are PK-prefix scans, and the old table is dropped instead
+-- of row-deleted, so replacing a 35k library costs ~35k of the free tier's 100k rows-written/day.
+-- key = songKey(title, artist) (one version); gkey = groupKey(title, artist) (all versions of a
+-- song); base = title without version tags. Requests, votes, Do Not Play and Must Play use gkey.
 
 -- Requests are denormalized (title/artist copied in) so an event's history survives library changes.
 CREATE TABLE IF NOT EXISTS requests (

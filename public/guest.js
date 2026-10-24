@@ -40,8 +40,13 @@
 
   function applyEvent(e) {
     event = e;
-    $('eventName').textContent = e.name;
-    document.title = `Request a Song · ${e.name}`;
+    const shown = e.display_name || e.name;
+    $('eventName').textContent = shown; // all event text via textContent (never HTML)
+    document.title = `Request a Song · ${shown}`;
+    $('welcome').textContent = e.welcome || '';
+    $('welcome').hidden = !e.welcome;
+    $('hashtag').textContent = e.hashtag ? `📸 ${e.hashtag}` : '';
+    $('hashtag').hidden = !e.hashtag;
     const d = new Date(e.date + 'T12:00:00');
     $('eventDate').textContent = isNaN(d) ? '' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
     if (e.color) document.documentElement.style.setProperty('--gold', e.color);
@@ -250,6 +255,9 @@
   $('tipClose').onclick = () => close('tipSheet');
   $('tipLink').addEventListener('click', () => setTimeout(() => close('tipSheet'), 300));
   $('tipSheet').addEventListener('click', (e) => { if (e.target.id === 'tipSheet') close('tipSheet'); });
+  $('hashtag').onclick = async () => {
+    try { await navigator.clipboard.writeText(event.hashtag); toast(`Copied ${event.hashtag}. Tag your photos! 📸`); } catch { toast(event.hashtag); }
+  };
   let deb;
   $('q').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(renderResults, 60); });
 

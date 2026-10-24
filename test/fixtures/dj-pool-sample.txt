@@ -1,0 +1,74 @@
+# Messy DJ-pool style library (Artist - Title). "# group:" lines mark which lines must collapse
+# into one guest-facing song. The parser ignores "#" lines.
+# group: Uptown Funk
+Mark Ronson feat. Bruno Mars - Uptown Funk
+Mark Ronson ft. Bruno Mars - Uptown Funk (Clean)
+Mark Ronson - Uptown Funk (feat. Bruno Mars) [Dirty]
+Mark Ronson & Bruno Mars - Uptown Funk (DJ Intro Clean)
+Mark Ronson feat. Bruno Mars - Uptown Funk (Quick Hit)
+Mark Ronson feat. Bruno Mars - Uptown Funk - Extended Mix
+Mark Ronson feat. Bruno Mars - Uptown Funk (Intro - Dirty) 115 BPM
+# group: Uptown Funk (Dave Audé Remix)
+Mark Ronson feat. Bruno Mars - Uptown Funk (Dave Audé Remix)
+Mark Ronson feat. Bruno Mars - Uptown Funk (Dave Audé Remix) [Clean Extended]
+# group: Mr. Brightside
+The Killers - Mr. Brightside
+Killers - Mr. Brightside (Radio Edit)
+The Killers - Mr. Brightside [Remastered 2011]
+The Killers - Mr. Brightside - 2011 Remaster
+The Killers - Mr Brightside (Hype Intro) {8A}
+# group: Mr. Brightside (Jacques Lu Cont Remix)
+The Killers - Mr. Brightside (Jacques Lu Cont Remix)
+The Killers - Mr. Brightside - Jacques Lu Cont Remix
+# group: Mr. Brightside (Live)
+The Killers - Mr. Brightside (Live)
+# group: Shut Up and Dance
+WALK THE MOON - Shut Up and Dance
+Walk The Moon - Shut Up and Dance (Clean)
+Walk the Moon - Shut Up And Dance (Album Version)
+Walk the Moon - Shut Up and Dance (Transition 128 to 100)
+# group: September
+Earth, Wind & Fire - September
+Earth, Wind & Fire - September (Single Version)
+Earth, Wind & Fire - September (Acapella)
+Earth, Wind & Fire - September (Instrumental)
+# group: Timber
+Pitbull feat. Ke$ha - Timber
+Pitbull, Kesha - Timber (Radio Edit)
+Pitbull x Kesha - Timber (Clean Short Edit)
+Pitbull - Timber feat. Ke$ha (Dirty)
+# group: Old Town Road
+Lil Nas X - Old Town Road
+Lil Nas X - Old Town Road (Original Mix)
+# group: Old Town Road (Remix) - a bare "Remix" tag is kept: it is usually a different recording
+Lil Nas X feat. Billy Ray Cyrus - Old Town Road (Remix)
+Lil Nas X feat. Billy Ray Cyrus - Old Town Road - Remix (Clean)
+# group: Love Story
+Taylor Swift - Love Story
+Taylor Swift - Love Story (Radio Mix)
+# group: Love Story (Taylor's Version)
+Taylor Swift - Love Story (Taylor's Version)
+Taylor Swift - Love Story (Taylor's Version) [Clean]
+# group: Love Story (Indila)
+Indila - Love Story
+# group: Yeah!
+Usher feat. Lil Jon & Ludacris - Yeah!
+Usher - Yeah! (feat. Lil Jon & Ludacris) [Super Clean]
+Usher - Yeah! (Quick Hit) (Dirty) (128)
+# group: Intro
+The xx - Intro
+The xx - Intro (Clean)
+# group: Titanium
+David Guetta feat. Sia - Titanium
+David Guetta feat. Sia - Titanium (Extended)
+# group: Titanium (Alesso Remix)
+David Guetta feat. Sia - Titanium (Alesso Remix)
+# group: Dancing Queen
+ABBA - Dancing Queen
+ABBA - Dancing Queen - Remastered 2001
+ABBA - Dancing Queen (Mono)
+# group: Despacito
+Luis Fonsi & Daddy Yankee - Despacito
+Luis Fonsi - Despacito (feat. Daddy Yankee)
+# group: Despacito (Remix)
+Luis Fonsi feat. Daddy Yankee & Justin Bieber - Despacito (Remix)

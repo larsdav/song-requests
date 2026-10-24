@@ -23,20 +23,28 @@
     const e = j.event;
     readOnly = e.status !== 'active';
     $('ro').hidden = !readOnly;
-    $('eventName').textContent = e.name;
-    document.title = `Music Planning · ${e.name}`;
+    $('eventName').textContent = e.display_name || e.name;
+    document.title = `Music Planning · ${e.display_name || e.name}`;
     const d = new Date(e.date + 'T12:00:00');
     $('eventDate').textContent = isNaN(d) ? '' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
     if (e.color) document.documentElement.style.setProperty('--gold', e.color);
     render();
   }
+  // Must Play limit (0 = unlimited). Free-text songs count too; the server enforces it.
+  const lim = () => (st.limits && st.limits.must) || 0;
+  const full = () => lim() > 0 && st.must.length >= lim();
   const mustKeys = () => new Set(st.must.map((m) => m.key));
   const dnpKeys = () => new Set(st.dnp.map((m) => m.key));
 
   function render() {
     if (!st) return;
-    $('nMust').textContent = `(${st.must.length})`; $('nDnp').textContent = `(${st.dnp.length})`;
-    $('mustCount').textContent = String(st.must.length); $('dnpCount').textContent = String(st.dnp.length);
+    const L = lim();
+    $('nMust').textContent = L ? `(${st.must.length}/${L})` : `(${st.must.length})`; $('nDnp').textContent = `(${st.dnp.length})`;
+    $('mustCount').textContent = L ? `${st.must.length} of ${L}` : String(st.must.length); $('dnpCount').textContent = String(st.dnp.length);
+    $('mustCount').classList.toggle('full', full());
+    $('mustFull').hidden = !full() || readOnly;
+    $('mustFull').textContent = `Your Must Play list is full (${st.must.length} of ${L}). Remove a song to add another. You can still edit notes.`;
+    $('mustLimitHint').textContent = L ? `Pick up to ${L} songs you'd love to hear. Your DJ handles the rest of the night.` : '';
     const dis = readOnly ? 'disabled' : '';
     $('mustList').innerHTML = st.must.length ? st.must.map((m) => `
       <li class="item" style="flex-wrap:wrap"><div class="meta" style="flex:1"><div class="t">⭐ ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}</div><div class="a">${esc(m.artist || '')}</div>
@@ -49,7 +57,7 @@
       : '<li class="empty">Nothing blocked. Search above and tap 🚫 for songs to skip.</li>';
     for (const f of FIELDS) { const el = $('n_' + f); if (document.activeElement !== el) el.value = st.notes[f] || ''; el.disabled = readOnly; }
     $('notesSave').disabled = readOnly;
-    document.querySelectorAll('#freeForm input, #freeForm button').forEach((x) => (x.disabled = readOnly));
+    document.querySelectorAll('#freeForm input, #freeForm button').forEach((x) => (x.disabled = readOnly || full()));
     renderResults();
   }
   function renderResults() {
@@ -61,7 +69,7 @@
     $('results').innerHTML = res.length ? res.map((s) => {
       const acts = mk.has(s.key) ? '<span class="badge played">⭐ Must Play</span>'
         : dk.has(s.key) ? '<span class="badge skipped">🚫 Do Not Play</span>'
-        : `<div class="seg"><button class="btn sm" data-must="${esc(s.key)}" ${dis}>⭐ Must</button><button class="btn sm no" data-dnp="${esc(s.key)}" ${dis}>🚫 Don't</button></div>`;
+        : `<div class="seg"><button class="btn sm" data-must="${esc(s.key)}" ${dis || (full() ? 'disabled title="Must Play list is full"' : '')}>⭐ Must</button><button class="btn sm no" data-dnp="${esc(s.key)}" ${dis}>🚫 Don't</button></div>`;
       return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>${acts}</li>`;
     }).join('') : `<li class="empty">No match in the library. You can add it under “Not in the library?”.</li>`;
   }
@@ -107,7 +115,7 @@
     catch (e) { $('err').hidden = false; $('err').textContent = e.message; $('eventName').textContent = ''; return; }
     try {
       const j = await (await fetch('/api/library')).json();
-      songs = j.songs.map(([key, title, artist]) => ({ key, title, artist, h: norm(title) + ' ' + norm(artist) }));
+      songs = j.songs.map(([key, title, artist]) => ({ key, title, artist, h: norm(title) + ' ' + norm(artist) })); // one entry per song (versions grouped)
       $('hint').textContent = `${songs.length.toLocaleString()} songs in the library`;
       renderResults();
     } catch { $('hint').textContent = 'Could not load the library. Refresh to try again.'; }
