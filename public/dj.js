@@ -58,7 +58,7 @@ function chime() {
 // ---------- helpers ----------
 function toast(msg, err) {
   const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = 'toast'), 2400);
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = 'toast'; toast._t = setTimeout(() => { t.textContent = ''; }, 300); }, 2400);
 }
 const ago = (ms) => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));

@@ -27,7 +27,7 @@
   .icon{min-width:52px;min-height:52px;border-radius:14px;background:var(--bg2);border:2px solid var(--line);color:var(--text);font-size:22px}
   .icon.off{opacity:.45}
   .statusline{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:14px;margin:8px 0}
-  .chip{background:#3a2a10;color:#ffe2a8;border:1px dashed var(--gold);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700}
+  .chip{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:50;white-space:nowrap;background:#3a2a10;color:#ffe2a8;border:1px dashed var(--gold);border-radius:999px;padding:8px 14px;font-size:13px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.4)}
   .tabs{display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:5px;overflow-x:auto;margin:10px 0}
   .tabs button{flex:1;background:transparent;color:var(--muted);min-height:50px;padding:8px 14px;border-radius:14px;font-weight:800;font-size:16px;white-space:nowrap}
   .tabs button.on{background:var(--gold);color:#2a1a00}

@@ -27,7 +27,7 @@
 
   function toast(msg, err) {
     const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
-    clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = 'toast' + (err ? ' err' : '')), 2600);
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = 'toast' + (err ? ' err' : ''); toast._t = setTimeout(() => { t.textContent = ''; }, 300); }, 2600);
   }
   const open = (id) => { $(id).classList.add('open'); $(id).setAttribute('aria-hidden', 'false'); };
   const close = (id) => { $(id).classList.remove('open'); $(id).setAttribute('aria-hidden', 'true'); };
