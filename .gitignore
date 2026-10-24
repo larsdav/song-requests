@@ -5,3 +5,11 @@ src/assets.gen.js
 .dev.vars
 *.sql.tmp
 import-out/
+# Real music-library exports and converted copies stay out of git (they are the DJ's private data).
+*.xlsx
+*.xls
+data/*
+!data/sample-songs.txt
+library*.json
+tracks*.json
+lib-import/

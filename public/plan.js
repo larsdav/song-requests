@@ -1,3 +1,5 @@
+import { libSongs } from '/lib/songs.js';
+
 // Couple's planning page (/p/<token>): Must Play, Do Not Play and special-moment notes.
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -115,7 +117,7 @@
     catch (e) { $('err').hidden = false; $('err').textContent = e.message; $('eventName').textContent = ''; return; }
     try {
       const j = await (await fetch('/api/library')).json();
-      songs = j.songs.map(([key, title, artist]) => ({ key, title, artist, h: norm(title) + ' ' + norm(artist) })); // one entry per song (versions grouped)
+      songs = libSongs(j); for (const s of songs) s.h = norm(s.title) + ' ' + norm(s.artist); // one entry per song (versions grouped)
       $('hint').textContent = `${songs.length.toLocaleString()} songs in the library`;
       renderResults();
     } catch { $('hint').textContent = 'Could not load the library. Refresh to try again.'; }

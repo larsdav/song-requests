@@ -1,3 +1,5 @@
+import { libSongs } from '/lib/songs.js';
+
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,6 +21,7 @@
     .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 
   let songs = [];
+  let lastRes = []; // songs in the current results (request sheet looks here first)
   let dnp = new Set();
   let requests = [];
   let reqByKey = new Map();
@@ -87,7 +90,8 @@
     try {
       const r = await fetch('/api/library');
       const data = await r.json();
-      songs = data.songs.map(([key, title, artist]) => ({ key, title, artist, nt: norm(title), na: norm(artist) }));
+      songs = libSongs(data);
+      for (const s of songs) { s.nt = norm(s.title); s.na = norm(s.artist); }
       $('sampleBanner').hidden = data.source !== 'sample';
       updateHint();
       render();
@@ -95,7 +99,7 @@
   }
   function updateHint() {
     if (!songs.length) return;
-    const n = songs.filter((s) => !dnp.has(s.key)).length;
+    const n = Math.max(0, songs.length - dnp.size); // (no per-song key work: keys are computed lazily)
     $('hint').textContent = `${n.toLocaleString()} songs available`;
   }
 
@@ -105,7 +109,6 @@
     const nq = terms.join(' ');
     const out = [];
     for (const s of songs) {
-      if (dnp.has(s.key)) continue;
       const hay = s.nt + ' ' + s.na;
       let ok = true;
       for (const t of terms) if (!hay.includes(t)) { ok = false; break; }
@@ -119,7 +122,10 @@
       out.push([score, s]);
     }
     out.sort((a, b) => b[0] - a[0]);
-    return out.slice(0, 40).map((x) => x[1]);
+    // Do Not Play is checked only for the best matches, so a short query doesn't hash every song.
+    const res = [];
+    for (const [, s] of out) { if (!dnp.has(s.key)) res.push(s); if (res.length === 40) break; }
+    return res;
   }
 
   function renderResults() {
@@ -127,6 +133,7 @@
     if (!q.trim()) { $('resultsSec').hidden = true; return; }
     $('resultsSec').hidden = false;
     const res = search(q);
+    lastRes = res;
     $('resultCount').textContent = res.length >= 40 ? '40+' : String(res.length);
     if (!res.length) {
       $('results').innerHTML = `<li class="empty">No match for “${esc(q)}”. The DJ can only play what's in the library — try another spelling or artist.</li>`;
@@ -205,7 +212,7 @@
   }
 
   function openRequestSheet(key) {
-    const s = songs.find((x) => x.key === key) || reqByKey.get(key);
+    const s = lastRes.find((x) => x.key === key) || reqByKey.get(key) || songs.find((x) => x.key === key);
     if (!s) return;
     pending = key;
     const existing = reqByKey.get(key);

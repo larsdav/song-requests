@@ -1,9 +1,9 @@
-import { parseSongList } from '/lib/songs.js';
+import { parseSongList, libSongs } from '/lib/songs.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
-const CHUNK = 500;
+const CHUNK = 250; // ~7 ms CPU per chunk on the free plan's 10 ms budget (500 measured up to 15 ms)
 
 let token = localStorage.getItem('sr_dj_token') || '';
 let tab = 'queue';
@@ -15,6 +15,18 @@ let plan = null; // { eventId, must, dnp, notes }
 let library = null; // [{key,title,artist,v,nt,na}] one entry per song (version group)
 let libByKey = new Map();
 // "3 versions" chip: tap to list the files behind a grouped song.
+// DJ-only "124 BPM · Am" line from the library's track facts ("bpm|key|year|genre|seconds" per version).
+function trackInfo(info) {
+  if (!info || !info.length) return '';
+  const vs = info.map((s) => String(s).split('|'));
+  const bpms = [...new Set(vs.map((v) => Number(v[0])).filter((n) => n > 0))].sort((a, b) => a - b);
+  const keys = [...new Set(vs.map((v) => v[1]).filter(Boolean))];
+  const parts = [];
+  if (bpms.length) parts.push(`${bpms[0]}${bpms.length > 1 ? `–${bpms[bpms.length - 1]}` : ''} BPM`);
+  if (keys.length) parts.push(keys.slice(0, 3).join('/'));
+  const tip = vs.map((v) => [v[0] && `${v[0]} BPM`, v[1], v[2], v[3], v[4] && `${Math.floor(v[4] / 60)}:${String(v[4] % 60).padStart(2, '0')}`].filter(Boolean).join(' · ')).join('\n');
+  return parts.length ? `<span class="tinfo" title="${esc(tip)}">${esc(parts.join(' · '))}</span>` : '';
+}
 function verChip(key) {
   const n = libByKey.get(key)?.v || 0;
   return n > 1 ? `<button type="button" class="vers" data-vers="${esc(key)}">${n} versions ▾</button><ul class="verlist" hidden></ul>` : '';
@@ -220,7 +232,7 @@ function render() {
   $('nMust').textContent = plan && plan.eventId === eventId ? `(${plan.must.length})` : '';
   $('nowPanel').hidden = !(tab === 'queue' && nowRow);
   if (nowRow) $('nowPanel').innerHTML = `<div class="item" style="background:none;border:0;padding:0">
-      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}</div>${verChip(nowRow.key)}
+      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}${trackInfo(nowRow.info)}</div>${verChip(nowRow.key)}
         ${nowRow.notes.length ? `<div class="notes">${nowRow.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}</div>
       <div class="acts"><button class="btn play" data-a="played" data-key="${esc(nowRow.key)}">✓ Done</button><button class="btn skip" data-a="undo" data-key="${esc(nowRow.key)}">↩ Back to queue</button></div></div>`;
   $('pause').checked = !!(ev && ev.paused);
@@ -234,7 +246,7 @@ function render() {
       <div class="votes">${r.votes}<small>vote${r.votes == 1 ? '' : 's'}</small></div>
       <div class="meta">
         <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}</div>
-        <div class="a">${esc(r.artist)}</div>${verChip(r.key)}
+        <div class="a">${esc(r.artist)}${trackInfo(r.info)}</div>${verChip(r.key)}
         <div class="when">requested ${ago(r.created_at)}</div>
         ${r.notes.length ? `<div class="notes">${r.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}
       </div>
@@ -313,7 +325,8 @@ async function ensureLibrary(force) {
   if (library && !force) return library;
   const r = await fetch('/api/library', { cache: force ? 'no-cache' : 'default' });
   const j = await r.json();
-  library = j.songs.map(([key, title, artist, v]) => ({ key, title, artist, v: v || 1, nt: norm(title), na: norm(artist) }));
+  library = libSongs(j);
+  for (const s of library) { s.nt = norm(s.title); s.na = norm(s.artist); }
   libByKey = new Map(library.map((s) => [s.key, s]));
   $('sampleBanner').hidden = j.source !== 'sample';
   return library;
@@ -355,7 +368,7 @@ function renderMust() {
   $('nMust').textContent = `(${plan.must.length})`;
   const notes = Object.entries(NOTE_LABELS).filter(([k]) => plan.notes[k]);
   $('planNotes').innerHTML = notes.length ? notes.map(([k, l]) => `<div><b>${l}</b>${esc(plan.notes[k])}</div>`).join('') : '<p class="muted" style="margin:0">No notes from the couple yet.</p>';
-  const lib = new Set((library || []).map((s) => s.key));
+  const lib = libByKey;
   $('mustList').innerHTML = plan.must.length ? plan.must.map((m) => `
     <li class="item"><div class="meta"><div class="t">⭐ ${esc(m.title)}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
       <div class="a">${esc(m.artist || '—')}</div>${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Replace the shared song library from a Lexicon "Quick Copy" text file or a CSV.
+// Replace the shared song library from a Lexicon "Quick Copy" text file, a CSV, or a converted .json.
 // Same parser and API the DJ view's Library tab uses.
 //
 //   DJ_PASSWORD=... node scripts/import-songs.mjs <file> --url=https://<your-worker>.workers.dev [--order=auto|artist-title|title-artist] [--source=name] [--dry-run]
@@ -15,7 +15,11 @@ const flag = (name) => args.includes(`--${name}`);
 const file = args.find((a) => !a.startsWith('--'));
 if (!file) { console.error('Usage: node scripts/import-songs.mjs <file> --url=<worker url> [--order=auto] [--source=name] [--dry-run]'); process.exit(1); }
 
-const parsed = parseSongList(readFileSync(file, 'utf8'), { order: opt('order', 'auto') });
+// A .json file is the output of scripts/convert-library.mjs: [[title, artist, info], ...] (info = DJ-only
+// "bpm|key|year|genre|seconds"). Anything else goes through the same text/CSV parser as the DJ view.
+const parsed = file.endsWith('.json')
+  ? (() => { const rows = JSON.parse(readFileSync(file, 'utf8')); return { songs: rows.map(([title, artist, info]) => ({ title, artist, info: info || '' })), total: rows.length, skipped: [], format: 'json', order: 'columns' }; })()
+  : parseSongList(readFileSync(file, 'utf8'), { order: opt('order', 'auto') });
 console.log(`Parsed ${parsed.songs.length} unique songs from ${parsed.total} rows (${parsed.format}, order ${parsed.order}); skipped ${parsed.skipped.length}.`);
 parsed.songs.slice(0, 5).forEach((s) => console.log(`  ${s.title}  —  ${s.artist}`));
 if (parsed.skipped.length) console.log('First skipped lines:', parsed.skipped.slice(0, 5));
@@ -34,8 +38,8 @@ async function call(path, body, token) {
 }
 const { token } = await call('/api/dj/login', { password: process.env.DJ_PASSWORD });
 const { uploadId } = await call('/api/dj/library/begin', {}, token);
-const rows = parsed.songs.map((s) => [s.title, s.artist]);
-const CHUNK = Number(opt('chunk', 500));
+const rows = parsed.songs.map((s) => (s.info ? [s.title, s.artist, s.info] : [s.title, s.artist]));
+const CHUNK = Number(opt('chunk', 250)); // same as the DJ view: keeps each request under the free plan's 10 ms CPU
 for (let i = 0; i < rows.length; i += CHUNK) {
   await call('/api/dj/library/chunk', { uploadId, songs: rows.slice(i, i + CHUNK) }, token);
   process.stdout.write(`\r  uploaded ${Math.min(i + CHUNK, rows.length)}/${rows.length}`);

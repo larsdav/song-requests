@@ -184,3 +184,16 @@ export function parseSongList(text, { order = 'auto' } = {}) {
   }
   return { songs, skipped, order: usedOrder, format, total: raw.length };
 }
+
+// /api/library payload -> [{key, title, artist, v}]. Format 'g3' rows are [title, artist, versions?]
+// and leave the group key out (it was ~40% of the download): `key` is recomputed on first use with
+// groupKey(title, artist), which matches the server's key for any version of the song.
+class LibSong {
+  constructor(title, artist, v) { this.title = title; this.artist = artist; this.v = v; this._k = ''; }
+  get key() { return this._k || (this._k = groupKey(this.title, this.artist)); }
+}
+export function libSongs(payload) {
+  const rows = (payload && payload.songs) || [];
+  if (payload.format === 'g3') return rows.map((r) => new LibSong(r[0], r[1], r[2] || 1));
+  return rows.map(([key, title, artist, v]) => ({ key, title, artist, v: v || 1 }));
+}

@@ -30,7 +30,7 @@ Runs entirely on Cloudflare's **free tier**: one Worker (pages + API) and one D1
 - **DJ auth:** the password lives only in the Worker secret `DJ_PASSWORD`. Login returns an HMAC token derived from it, so changing the secret logs every device out. If the secret isn't set, `/dj` APIs refuse all access (HTTP 503).
 
 ### Free-tier budget (D1 Free: 100,000 rows written/day, 5M rows read/day, 50 queries per request)
-A library upload creates a fresh `songs_<timestamp>` table (`PRIMARY KEY (gkey, key)` WITHOUT ROWID, no extra index, so one write per song) and inserts each 500-song chunk with **one** statement (`json_each` over a single JSON parameter). Commit switches the pointer and `DROP`s the old table, which costs no per-row deletes. A 35,000-song upload therefore costs about **35,000 row writes**, so up to two full re-uploads per day fit (the limit resets at 00:00 UTC, which is 7 PM Central in winter and 6 PM in summer). A wedding night with a few hundred votes is a few thousand writes.
+A library upload creates a fresh `songs_<timestamp>` table (`PRIMARY KEY (gkey, key)` WITHOUT ROWID, no extra index, so one write per song) and inserts each 250-song chunk (server max 500) with **one** statement (`json_each` over a single JSON parameter). Commit switches the pointer and `DROP`s the old table, which costs no per-row deletes. A 35,000-song upload therefore costs about **35,000 row writes**, so up to two full re-uploads per day fit (the limit resets at 00:00 UTC, which is 7 PM Central in winter and 6 PM in summer). A wedding night with a few hundred votes is a few thousand writes.
 
 ## Song versions (grouping)
 
@@ -107,3 +107,10 @@ data/sample-songs.txt       SAMPLE library
 - Sticker sheet spacing (2-inch cells, 3×4, 0.75" margins) isn't matched to a specific label brand; print one on plain paper and hold it over your labels first. Print with "Margins: None/Default" and scale 100%.
 - Grouping costs CPU when the library JSON is rebuilt (a 35k-song library takes about 40 ms to group and serialize on a cache miss). That's over the free plan's 10 ms CPU target, but it only happens once per library version per edge location, because the result is cached.
 - iOS can't show an install prompt; use Share → Add to Home Screen in Safari.
+
+### Real music library (Round 4)
+
+- Convert the Rekordbox/Lexicon export: `node scripts/convert-library.mjs tracks.json library.json --report=report.json` (rows `[title, artist, "bpm|key|year|genre|seconds"]`). It drops junk rows (empty, generic "Track 01", URL titles, comedy albums, 20-minute-plus mixes), fixes messy `Artist - Title` file names, and dedupes. The library data file is gitignored: never commit it.
+- Upload: `DJ_PASSWORD=... node scripts/import-songs.mjs library.json --url=https://<worker> --source=music-library`. The banner hides when the source isn't `sample`.
+- `/api/library` is format `g3`: `songs: [[title, artist, versions?], ...]` with no group key (the browser recomputes it with `libSongs()` in `public/lib/songs.js`). Grouping runs in SQL so a cache miss stays inside the 10 ms free-tier CPU limit. About 500 KB gzipped for 32k songs, edge-cached with ETag/304.
+- BPM, key, year, genre and duration are stored only for the DJ: the queue shows a small "124 BPM · Am" chip with the rest in the tooltip. Guests never download them.

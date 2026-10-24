@@ -47,9 +47,12 @@ function libTable(meta) {
 // Library schema 2: (gkey, key, title, artist), PRIMARY KEY (gkey, key) WITHOUT ROWID, so a lookup by
 // group key is a primary-key prefix scan and no extra index (= no extra row writes) is needed.
 const libGrouped = (meta) => meta.library_schema === '2';
-const LIB_CREATE = (t) => `CREATE TABLE ${t} (gkey TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', base TEXT NOT NULL DEFAULT '', PRIMARY KEY (gkey, key)) WITHOUT ROWID`;
+// "info" = optional DJ-only track facts "bpm|key|year|genre|seconds" (never sent to guests). Tables
+// created before it existed have no info column; meta library_info = '1' marks ones that do.
+const LIB_CREATE = (t) => `CREATE TABLE ${t} (gkey TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', base TEXT NOT NULL DEFAULT '', info TEXT NOT NULL DEFAULT '', PRIMARY KEY (gkey, key)) WITHOUT ROWID`;
 // Row for a schema-2 table. "base" = title without version tags, stored so reads need no regex work.
-const libRow = (title, artist) => { const base = baseTitle(title); return [groupKey(title, artist, base), songKey(title, artist), title, artist, base]; };
+const libRow = (title, artist, info = '') => { const base = baseTitle(title); return [groupKey(title, artist, base), songKey(title, artist), title, artist, base, info]; };
+const cleanInfo = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, '').slice(0, 80) : '');
 
 // ---------- dates / events ----------
 function todayISO(offsetDays = 0) {
@@ -161,8 +164,8 @@ async function requireDJ(request, env) {
 
 // ---------- caches ----------
 // LIB_FORMAT changes whenever the /api/library JSON shape or keys change, so cached copies from an
-// older deploy are never served (g2 = grouped songs with a version count).
-const LIB_FORMAT = 'g2';
+// older deploy are never served (g3 = [title, artist, versions?] per song; clients recompute group keys).
+const LIB_FORMAT = 'g3';
 const libCacheKey = (url, version) => new Request(new URL(`/__libcache/${LIB_FORMAT}-${version}`, url).toString());
 const evCacheKey = (url, slug) => new Request(new URL(`/__evcache/${slug}`, url).toString());
 async function purgeEvent(url, slug) { try { await caches.default.delete(evCacheKey(url, slug)); } catch {} }
@@ -172,18 +175,39 @@ async function library(request, env, ctx) {
   const meta = await getMeta(env.DB);
   const version = meta.library_version || '0';
   const etag = `"lib-${LIB_FORMAT}-${version}"`;
-  if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { etag } });
+  // Cloudflare marks the ETag weak (W/"...") when it compresses the body, and browsers send it back that way.
+  const inm = (request.headers.get('if-none-match') || '').split(',').map((v) => v.trim().replace(/^W\//, ''));
+  if (inm.includes(etag)) return new Response(null, { status: 304, headers: { etag } });
   const cacheKey = libCacheKey(request.url, version);
   let res = await caches.default.match(cacheKey);
   if (!res) {
     const t = libTable(meta);
-    const rows = t ? (await env.DB.prepare(libGrouped(meta) ? `SELECT gkey, title, artist, base FROM ${t}` : `SELECT title, artist FROM ${t}`).all()).results : [];
-    // Guests see one entry per song: [groupKey, display title, display artist, number of versions].
-    const groups = groupSongs(rows).sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-    const body = JSON.stringify({
-      version, source: meta.library_source || '', count: groups.length, versions: rows.length, updated: Number(meta.library_updated || 0),
-      songs: groups.map((g) => [g.gkey, g.title, g.artist, g.versions]),
-    });
+    // Guests see one entry per song: [display title, display artist, number of versions if > 1]. The group
+    // key is left out (it is ~40% of the download) because groupKey(title, artist) recomputes it exactly.
+    let songs, count = 0;
+    if (t && libGrouped(meta)) {
+      // Grouped and serialized inside D1, so a 35k-song library costs the Worker almost no CPU (free plan:
+      // 10 ms). Split by group-key range to keep each result string well under D1's 2 MB value limit.
+      // The bare base/artist columns come from the MIN(score) row: the same "plainest version" rule as pickVersion.
+      const q = `SELECT json_group_array(json(CASE WHEN c > 1 THEN json_array(b, a, c) ELSE json_array(b, a) END)) AS j, COUNT(*) AS n
+        FROM (SELECT CASE WHEN base = '' THEN title ELSE base END AS b, artist AS a, COUNT(*) AS c,
+          MIN((length(title) - length(CASE WHEN base = '' THEN title ELSE base END)) * 1000 + length(title) + length(artist) / 1000.0) AS score
+          FROM ${t} WHERE gkey >= ?1 AND gkey < ?2 GROUP BY gkey)`;
+      // Group keys are base-36 hashes of uneven length, so most start with '1' or '2'; these cuts give
+      // parts of roughly equal size (~1/16 of the library each).
+      const cuts = ['', '13', '16', '19', '1c', '1f', '1i', '1l', '1o', '1r', '1u', '2', '2c', '2o', '3', 'i', '~'];
+      const parts = await env.DB.batch(cuts.slice(0, -1).map((lo, i) => env.DB.prepare(q).bind(lo, cuts[i + 1])));
+      songs = parts.map((r) => r.results[0]).filter((r) => r && r.n).map((r) => r.j.slice(1, -1)).join(',');
+      count = parts.reduce((n, r) => n + ((r.results[0] && r.results[0].n) || 0), 0);
+    } else {
+      const rows = t ? (await env.DB.prepare(`SELECT title, artist FROM ${t}`).all()).results : [];
+      const groups = groupSongs(rows);
+      songs = JSON.stringify(groups.map((g) => (g.versions > 1 ? [g.title, g.artist, g.versions] : [g.title, g.artist]))).slice(1, -1);
+      count = groups.length;
+    }
+    const head = JSON.stringify({ format: LIB_FORMAT, version, source: meta.library_source || '', count,
+      versions: Number(meta.library_count || 0), updated: Number(meta.library_updated || 0) });
+    const body = `${head.slice(0, -1)},"songs":[${songs}]}`;
     res = new Response(body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=86400', etag } });
     ctx.waitUntil(caches.default.put(cacheKey, res.clone()));
   }
@@ -390,7 +414,21 @@ async function djRequests(env, ev) {
     if (!byKey.has(n.song_key)) byKey.set(n.song_key, []);
     byKey.get(n.song_key).push({ note: n.note, at: n.created_at });
   }
-  return { event: djEvent(ev), requests: reqs.results.map((r) => ({ ...r, notes: byKey.get(r.key) || [] })) };
+  const info = await libInfo(db, reqs.results.map((r) => r.key));
+  return { event: djEvent(ev), requests: reqs.results.map((r) => ({ ...r, notes: byKey.get(r.key) || [], info: info.get(r.key) || [] })) };
+}
+// DJ-only track facts for a set of songs: Map(groupKey -> ["bpm|key|year|genre|seconds", ...] one per version).
+// One primary-key prefix lookup per song in a single query; nothing when the library has no info column.
+async function libInfo(db, keys) {
+  const out = new Map();
+  if (!keys.length) return out;
+  const meta = await getMeta(db);
+  const t = libTable(meta);
+  if (!t || !libGrouped(meta) || meta.library_info !== '1') return out;
+  const { results } = await db.prepare(`SELECT gkey, info FROM ${t} WHERE gkey IN (SELECT value FROM json_each(?)) AND info <> ''`)
+    .bind(JSON.stringify(keys.slice(0, 500))).all();
+  for (const r of results) { if (!out.has(r.gkey)) out.set(r.gkey, []); if (out.get(r.gkey).length < 6) out.get(r.gkey).push(r.info); }
+  return out;
 }
 
 async function djAction(request, env, ev) {
@@ -595,7 +633,7 @@ async function libraryBegin(env) {
 async function libraryChunk(request, env) {
   const b = await readJSON(request);
   if (!b || !LIB_TABLE_RE.test(String(b.uploadId)) || !Array.isArray(b.songs)) return json({ error: 'Bad chunk' }, 400);
-  if (b.songs.length > 1000) return json({ error: 'Max 1000 songs per chunk' }, 413); // keeps CPU per request small
+  if (b.songs.length > 500) return json({ error: 'Max 500 songs per chunk' }, 413); // keeps CPU per request small
   const exists = await env.DB.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).bind(b.uploadId).first();
   if (!exists) return json({ error: 'Upload not found — start again' }, 404);
   const rows = [];
@@ -603,15 +641,15 @@ async function libraryChunk(request, env) {
     const title = clean(Array.isArray(s) ? s[0] : s.title).slice(0, 300);
     const artist = clean(Array.isArray(s) ? s[1] : s.artist).slice(0, 300);
     if (!title) continue;
-    rows.push(libRow(title, artist)); // keys computed server-side
+    rows.push(libRow(title, artist, cleanInfo(Array.isArray(s) ? s[2] : s.info))); // keys computed server-side
   }
   const r = await insertLibRows(env.DB, b.uploadId, rows);
   return json({ ok: true, received: b.songs.length, inserted: r.meta.changes, rowsWritten: r.meta.rows_written });
 }
 // One statement per chunk: the rows travel as a single JSON parameter (D1 allows 100 bound params/statement).
 function insertLibRows(db, table, rows) {
-  return db.prepare(`INSERT OR IGNORE INTO ${table} (gkey, key, title, artist, base)
-      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]') FROM json_each(?)`)
+  return db.prepare(`INSERT OR IGNORE INTO ${table} (gkey, key, title, artist, base, info)
+      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'), coalesce(json_extract(value, '$[5]'), '') FROM json_each(?)`)
     .bind(JSON.stringify(rows)).run();
 }
 async function switchLibrary(db, table, source) {
@@ -621,7 +659,7 @@ async function switchLibrary(db, table, source) {
   const { g } = await db.prepare(`SELECT COUNT(DISTINCT gkey) AS g FROM ${table}`).first();
   const now = Date.now();
   await setMeta(db, { library_table: table, library_version: String(now), library_count: String(n), library_groups: String(g),
-    library_updated: String(now), library_source: source, library_schema: '2' });
+    library_updated: String(now), library_source: source, library_schema: '2', library_info: '1' });
   if (old && old !== table) await db.prepare(`DROP TABLE IF EXISTS ${old}`).run();
   return { count: n, groups: g, updated: now, version: String(now) };
 }

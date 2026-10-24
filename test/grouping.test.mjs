@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseSongList, groupKey, baseTitle, primaryArtist, groupSongs, isVersionTag, songKey } from '../public/lib/songs.js';
+import { parseSongList, groupKey, baseTitle, primaryArtist, groupSongs, isVersionTag, songKey, libSongs } from '../public/lib/songs.js';
 
 const text = readFileSync(new URL('./fixtures/dj-pool-sample.txt', import.meta.url), 'utf8');
 
@@ -80,4 +80,15 @@ test('group key is stable and idempotent on display titles', () => {
   for (const g of groupSongs(p.songs)) assert.equal(groupKey(g.title, g.artist), g.gkey, g.title);
   // A tag-free single-artist song keeps its old key, so most existing data needs no remap.
   assert.equal(groupKey('Shape of You', 'Ed Sheeran'), songKey('Shape of You', 'Ed Sheeran'));
+});
+
+test('libSongs: g3 rows recompute the same group key as the server', () => {
+  const vs = [['Yeah! (feat. Lil Jon & Ludacris)', 'Usher'], ['Yeah! (Clean)', 'Usher feat. Lil Jon'], ['Yeah!', 'Usher']];
+  const g = groupSongs(vs.map(([title, artist]) => ({ title, artist })));
+  assert.equal(g.length, 1);
+  const [s] = libSongs({ format: 'g3', songs: [[g[0].title, g[0].artist, 3]] });
+  assert.equal(s.key, g[0].gkey);
+  assert.equal(s.v, 3);
+  const [old] = libSongs({ songs: [['abc', 'T', 'A', 2]] });
+  assert.deepEqual([old.key, old.title, old.v], ['abc', 'T', 2]);
 });
