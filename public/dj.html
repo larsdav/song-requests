@@ -89,6 +89,22 @@
   .pn{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
   .pn div{background:var(--bg);border-radius:12px;padding:10px 12px;border:1px solid var(--line)}
   .pn b{display:block;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+  .by{margin-top:4px;font-size:14px}
+  .by b{color:var(--text)}
+  .byx{background:none;border:0;color:var(--gold);font-weight:800;padding:2px 4px;min-height:0;font-size:14px;cursor:pointer}
+  .voters{margin:4px 0 0;padding:6px 10px;border-left:3px solid var(--gold);font-size:13px;color:var(--muted)}
+  .grbadge{display:inline-block;font-size:12px;font-weight:800;padding:2px 10px;border-radius:999px;margin-left:8px}
+  .grbadge.discretion{background:#1f3b5a;color:#cfe6ff} .grbadge.off{background:#3d1a2a;color:#ffb3cf} .grbadge.free{background:#123d30;color:var(--mint)}
+  .rules{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+  .rulechip{display:inline-flex;align-items:center;gap:8px;background:#3d1a2a;color:#ffd0e3;border:1px solid #6b2a46;border-radius:999px;padding:4px 4px 4px 12px;font-weight:700;font-size:14px}
+  .rulechip small{opacity:.8;font-weight:600}
+  .rulechip button{background:transparent;color:#ffb3cf;border:1px solid #6b2a46;border-radius:999px;min-height:32px;padding:0 10px;font-size:13px}
+  .rform{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:8px}
+  .rform input,.rform select{width:100%;min-height:48px;font-size:16px;padding:10px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
+  .moms{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px}
+  .moms div{background:var(--bg);border-radius:12px;padding:10px 12px;border:1px solid var(--line)}
+  .moms b{display:block;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+  .moms .empty{opacity:.55}
   @media (display-mode:standalone){ body{padding-top:env(safe-area-inset-top)} }
   @media (max-width:560px){ .item{flex-wrap:wrap} .acts{width:100%} .acts .btn{flex:1} .top h1{font-size:24px} }
 </style>
@@ -120,7 +136,7 @@
     <div class="tabs" role="tablist">
       <button data-tab="queue" class="on">Queue <span id="nQueue"></span></button>
       <button data-tab="done">Done <span id="nDone"></span></button>
-      <button data-tab="must">Must Play <span id="nMust"></span></button>
+      <button data-tab="must">Couple <span id="nMust"></span></button>
       <button data-tab="dnp">Do Not Play <span id="nDnp"></span></button>
       <button data-tab="events">Events</button>
       <button data-tab="library">Library</button>
@@ -131,6 +147,7 @@
       <a class="btn ghost" id="screenLink" target="_blank">📺 Big screen</a>
       <a class="btn ghost" id="cardLink" target="_blank">🖨️ Table cards</a>
       <button class="btn ghost" id="exportBtn">⬇️ Export CSV</button>
+      <a class="btn ghost" id="runLink" target="_blank">🗒️ Run sheet</a>
       <div class="grow"></div>
       <label class="switch"><input type="checkbox" id="pause"> Pause requests</label>
     </div>
@@ -143,11 +160,15 @@
     <section id="tab-must" hidden>
       <div class="panel">
         <h3>💍 Couple's planning — <span id="mustEventName"></span></h3>
-        <p class="muted">Send the couple their private planning link. They can add Must Play and Do Not Play songs and notes. They can't see guest requests or DJ controls.</p>
+        <p class="muted">Send the couple their private planning link. They can add Must Play, Nice to Play and Do Not Play songs, pick songs for special moments, and choose whether guests can request. They can't see guest requests, names or DJ controls.</p>
         <div class="linkbox"><code id="mustPlanUrl"></code><button class="btn ghost" data-plan="copy">📋 Copy link</button></div>
+        <p class="muted" id="planGr" style="margin:10px 0 0"></p>
       </div>
-      <div class="panel" id="planNotesPanel"><h3>📝 Their notes</h3><div class="pn" id="planNotes"></div></div>
+      <div class="panel" id="planNotesPanel"><h3>💃 Special moments</h3><div class="moms" id="planMoments"></div><div class="pn" id="planNotes" style="margin-top:10px"></div></div>
+      <h3>⭐ Must Play <span class="count" id="mustCnt"></span></h3>
       <ul class="list" id="mustList"></ul>
+      <h3 style="margin-top:18px">🙂 Nice to Play <span class="count" id="niceCnt"></span></h3>
+      <ul class="list" id="niceList"></ul>
     </section>
 
     <section id="tab-dnp" hidden>
@@ -156,6 +177,13 @@
         <p class="muted">Songs here are hidden from this event's guest search and can't be requested. Blocking a song that's already queued marks it skipped.</p>
         <div class="search-dnp"><input id="dnpQ" type="search" placeholder="Search the library to block a song…" autocomplete="off"></div>
         <ul class="list" id="dnpResults" style="margin-top:10px"></ul>
+      </div>
+      <div class="panel">
+        <h3>🎤 Block an artist or genre</h3>
+        <p class="muted">Hides every song by that artist (matched on the main artist) or with that genre tag from this event's guests.</p>
+        <form class="rform" id="djArtistForm"><input id="djArtist" maxlength="80" placeholder="Artist, e.g. Nickelback" autocomplete="off" aria-label="Artist"><button class="btn danger">🚫 Block artist</button></form>
+        <form class="rform" id="djGenreForm"><select id="djGenre" aria-label="Genre"><option value="">Genre…</option></select><button class="btn danger">🚫 Block genre</button></form>
+        <div class="rules" id="ruleList"></div>
       </div>
       <ul class="list" id="dnpList"></ul>
     </section>
@@ -173,6 +201,7 @@
           <div class="field"><label for="evHashtag">Hashtag · optional</label><input id="evHashtag" maxlength="41" placeholder="#RogersWedding" autocapitalize="off" spellcheck="false"></div>
           <div class="field wide"><label for="evWelcome">Welcome line · optional <span class="muted" id="evWelcomeN">0/140</span></label><input id="evWelcome" maxlength="140" placeholder="Welcome to our wedding! Get your dancing shoes on 💃"></div>
           <div class="field"><label for="evMustLimit">Couple's Must Play limit</label><input id="evMustLimit" type="number" min="0" max="150" step="1" value="25" inputmode="numeric"><small class="muted">0 = no limit</small></div>
+          <div class="field"><label for="evGr">Guest requests</label><select id="evGr"><option value="free">Yes, freely</option><option value="discretion">Yes, DJ's discretion</option><option value="off">No (guest page closed)</option></select><small class="muted" id="evGrBy"></small></div>
           <div class="field"><label for="evOpen">Requests open · optional</label><input id="evOpen" type="datetime-local"></div>
           <div class="field"><label for="evClose">Requests close · optional</label><input id="evClose" type="datetime-local"></div>
           <div style="display:flex;gap:8px;align-items:flex-end">

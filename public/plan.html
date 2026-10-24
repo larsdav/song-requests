@@ -25,11 +25,43 @@
   .f textarea{min-height:64px;resize:vertical}
   .noteIn{margin-top:8px;width:100%;font:inherit;font-size:14px;padding:8px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--text)}
   .tag{font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle;background:var(--line);color:var(--muted)}
-  .tabs{display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:5px;margin:0 0 16px;position:sticky;top:8px;z-index:5}
-  .tabs button{flex:1;background:transparent;color:var(--muted);min-height:48px;border-radius:14px;font-weight:800;font-size:15px;border:0}
+  .tabs{display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:5px;margin:0 0 16px;position:sticky;top:8px;z-index:5;overflow-x:auto;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{flex:1 0 auto;background:transparent;color:var(--muted);min-height:48px;padding:0 12px;border-radius:14px;font-weight:800;font-size:15px;border:0;white-space:nowrap}
   .tabs button.on{background:var(--gold);color:#2a1a00}
   .saved{color:var(--mint);font-size:14px;margin-left:10px}
   #searchPanel .search{position:static;background:none;padding:0;margin:0 0 6px;backdrop-filter:none}
+  .btn.nice{background:#1f3b5a;color:#cfe6ff;border:1.5px solid #2f5b88}
+  .badge.nice{background:#1f3b5a;color:#cfe6ff}
+  .moment{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin:0 0 10px}
+  .moment .mh{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0 0 8px}
+  .moment .mh b{font-size:16px}
+  .moment .mh .num{color:var(--gold);font-weight:800;font-size:13px;min-width:20px}
+  .moment .mh small{color:var(--muted);font-size:13px}
+  .msong{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .msong .meta{flex:1;min-width:0}
+  .msong .t{font-weight:700;overflow-wrap:anywhere}
+  .msong .a{color:var(--muted);font-size:14px}
+  .choice{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .choice label{display:flex;align-items:center;gap:6px;border:1.5px solid var(--line);border-radius:999px;padding:8px 14px;font-weight:700;font-size:14px;cursor:pointer;min-height:44px}
+  .choice input{accent-color:var(--gold);width:18px;height:18px}
+  .choice label:has(input:checked){border-color:var(--gold);background:color-mix(in srgb,var(--gold) 16%,transparent)}
+  .opt{display:flex;gap:12px;align-items:flex-start;background:var(--bg);border:2px solid var(--line);border-radius:14px;padding:14px;margin:0 0 10px;cursor:pointer}
+  .opt input{width:22px;height:22px;accent-color:var(--gold);margin-top:2px;flex:none}
+  .opt b{display:block;font-size:16px}
+  .opt span{color:var(--muted);font-size:14px}
+  .opt:has(input:checked){border-color:var(--gold)}
+  .rule{display:inline-flex;align-items:center;gap:8px;background:#3d1a2a;color:#ffd0e3;border:1px solid #6b2a46;border-radius:999px;padding:6px 6px 6px 12px;margin:0 6px 8px 0;font-weight:700;font-size:14px}
+  .rule small{opacity:.8;font-weight:600}
+  .rule button{background:transparent;color:#ffb3cf;border:1px solid #6b2a46;border-radius:999px;min-height:32px;padding:0 10px;font-size:13px}
+  .sugg{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+  .sugg button{background:var(--bg);color:var(--text);border:1.5px solid var(--line);border-radius:999px;padding:6px 12px;font-size:14px;min-height:38px}
+  .f select{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
+  .pick .list{max-height:42vh;overflow:auto;margin-top:8px}
+  .pick input{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg);color:var(--text)}
+  .pick .or{color:var(--muted);font-size:13px;text-align:center;margin:12px 0 8px}
+  .rowx{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .item .t.wrap{white-space:normal}
   @media (max-width:560px){ .row,.row3{grid-template-columns:1fr} }
 </style>
 </head>
@@ -48,55 +80,107 @@
     <p class="hint" style="margin:-6px 0 14px">This page is private to you two and your DJ. Guests can't see it, and you won't see guest requests here.</p>
     <div class="tabs" role="tablist">
       <button data-t="must" class="on">⭐ Must Play <span id="nMust"></span></button>
+      <button data-t="nice">🙂 Nice to Play <span id="nNice"></span></button>
       <button data-t="dnp">🚫 Do Not Play <span id="nDnp"></span></button>
-      <button data-t="notes">📝 Moments</button>
+      <button data-t="moments">💃 Moments <span id="nMom"></span></button>
+      <button data-t="guests">🎤 Guest requests</button>
     </div>
 
     <div class="panel" id="searchPanel">
       <h2>🔎 Find songs</h2>
-      <p class="muted">Search the DJ's library, then mark songs as <b>Must Play</b> or <b>Do Not Play</b>.</p>
+      <p class="muted">Search the DJ's library, then mark songs <b>Must Play</b>, <b>Nice to Play</b> or <b>Do Not Play</b>.</p>
       <div class="search"><input id="q" type="search" autocomplete="off" placeholder="Search song or artist…" aria-label="Search songs"><p class="hint" id="hint">Loading the library…</p></div>
       <ul class="list" id="results"></ul>
     </div>
 
+    <div class="panel" id="freePanel">
+      <h2>➕ Not in the library?</h2>
+      <p class="muted">Add it anyway and your DJ will track it down.</p>
+      <form id="freeForm" class="row3">
+        <div class="f"><label for="fTitle">Song</label><input id="fTitle" required maxlength="120" placeholder="Song title"></div>
+        <div class="f"><label for="fArtist">Artist</label><input id="fArtist" maxlength="120" placeholder="Artist"></div>
+        <div class="f"><label for="fNote">Note (optional)</label><input id="fNote" maxlength="80" placeholder="e.g. Play early"></div>
+        <button class="btn" style="min-height:50px" id="freeAdd">Add</button>
+      </form>
+    </div>
+
     <section id="t-must">
-      <div class="panel">
-        <h2>➕ Not in the library?</h2>
-        <p class="muted">Add it anyway and your DJ will track it down.</p>
-        <form id="freeForm" class="row3">
-          <div class="f"><label for="fTitle">Song</label><input id="fTitle" required maxlength="120" placeholder="Song title"></div>
-          <div class="f"><label for="fArtist">Artist</label><input id="fArtist" maxlength="120" placeholder="Artist"></div>
-          <div class="f"><label for="fNote">Moment (optional)</label><input id="fNote" maxlength="80" placeholder="e.g. First dance"></div>
-          <button class="btn" style="min-height:50px">Add</button>
-        </form>
-      </div>
       <h2>⭐ Must Play <span class="count" id="mustCount">0</span></h2>
       <p class="hint" id="mustLimitHint" style="text-align:left;margin:0 0 10px"></p>
       <p class="banner full" id="mustFull" hidden></p>
       <ul class="list" id="mustList"></ul>
     </section>
 
+    <section id="t-nice" hidden>
+      <h2>🙂 Nice to Play <span class="count" id="niceCount">0</span></h2>
+      <p class="hint" style="text-align:left;margin:0 0 10px">Songs your DJ can play if the moment is right. No limit, and they don't count toward Must Play.</p>
+      <ul class="list" id="niceList"></ul>
+    </section>
+
     <section id="t-dnp" hidden>
-      <h2>🚫 Do Not Play <span class="count" id="dnpCount">0</span></h2>
+      <div class="panel">
+        <h2>🎤 Block a whole artist</h2>
+        <p class="muted">Every song by that artist is hidden from guests and won't be played.</p>
+        <form id="artistForm" class="row3" style="grid-template-columns:1fr auto">
+          <div class="f"><label for="aIn">Artist</label><input id="aIn" maxlength="80" autocomplete="off" placeholder="e.g. Nickelback"></div>
+          <button class="btn no" style="min-height:50px">🚫 Block artist</button>
+        </form>
+        <ul class="sugg" id="aSugg"></ul>
+      </div>
+      <div class="panel">
+        <h2>🎼 Block a genre</h2>
+        <p class="muted" id="genreHint">Uses the genre tags in your DJ's library.</p>
+        <form id="genreForm" class="row3" style="grid-template-columns:1fr auto">
+          <div class="f"><label for="gSel">Genre</label><select id="gSel"><option value="">Loading genres…</option></select></div>
+          <button class="btn no" style="min-height:50px">🚫 Block genre</button>
+        </form>
+      </div>
+      <h2>🚫 Blocked artists &amp; genres <span class="count" id="ruleCount">0</span></h2>
+      <div id="ruleList" style="margin:0 0 14px"></div>
+      <h2>🚫 Blocked songs <span class="count" id="dnpCount">0</span></h2>
       <p class="hint" style="text-align:left;margin:0 0 10px">Guests won't be able to request these.</p>
       <ul class="list" id="dnpList"></ul>
     </section>
 
-    <section id="t-notes" hidden>
+    <section id="t-moments" hidden>
+      <p class="hint" style="text-align:left;margin:0 0 12px">Pick a song for each moment that applies to your day, in the order they happen. Skip anything that doesn't apply. Everything saves as you go.</p>
+      <div id="moments"></div>
       <form id="notesForm" class="panel">
-        <h2>📝 Special moments</h2>
-        <p class="muted">Songs or details for the big moments. Leave anything blank that doesn't apply.</p>
-        <div class="row">
-          <div class="f"><label for="n_first_dance">First dance</label><textarea id="n_first_dance" maxlength="400"></textarea></div>
-          <div class="f"><label for="n_parent_dances">Parent dances</label><textarea id="n_parent_dances" maxlength="400"></textarea></div>
-          <div class="f"><label for="n_entrance">Grand entrance</label><textarea id="n_entrance" maxlength="400"></textarea></div>
-          <div class="f"><label for="n_cake">Cake cutting</label><textarea id="n_cake" maxlength="400"></textarea></div>
-          <div class="f"><label for="n_last_dance">Last dance</label><textarea id="n_last_dance" maxlength="400"></textarea></div>
-          <div class="f"><label for="n_other">Anything else</label><textarea id="n_other" maxlength="400"></textarea></div>
-        </div>
-        <div style="margin-top:12px;display:flex;align-items:center"><button class="btn" id="notesSave" style="min-height:50px">Save notes</button><span class="saved" id="savedMsg"></span></div>
+        <h2>📝 Anything else</h2>
+        <p class="muted">Anything else your DJ should know about the music.</p>
+        <div class="f"><textarea id="n_other" maxlength="1000" placeholder="e.g. Lots of older relatives, keep it clean before 9pm"></textarea></div>
+        <div style="margin-top:12px;display:flex;align-items:center"><button class="btn" id="notesSave" style="min-height:50px">Save</button><span class="saved" id="savedMsg"></span></div>
       </form>
     </section>
+
+    <section id="t-guests" hidden>
+      <div class="panel">
+        <h2>🎤 Can guests request songs?</h2>
+        <p class="muted">Guests scan the QR code on their table to request songs from your DJ's library. Choose how you'd like that to work.</p>
+        <form id="grForm">
+          <label class="opt"><input type="radio" name="gr" value="free"><div><b>Yes, freely</b><span>Guests can request any song from the library, and your DJ plays the favorites.</span></div></label>
+          <label class="opt"><input type="radio" name="gr" value="discretion"><div><b>Yes, DJ's discretion</b><span>Guests can request, and your DJ plays only what fits the night.</span></div></label>
+          <label class="opt"><input type="radio" name="gr" value="off"><div><b>No</b><span>The guest request page is turned off. Your DJ handles the music.</span></div></label>
+        </form>
+        <p class="muted" id="grBy" style="margin:6px 0 0"></p>
+      </div>
+    </section>
+  </div>
+
+  <!-- song picker for a special moment -->
+  <div class="sheet-bg" id="pickSheet" aria-hidden="true">
+    <div class="sheet pick" role="dialog" aria-modal="true" aria-labelledby="pickTitle">
+      <h3 id="pickTitle">Pick a song</h3>
+      <p class="a">Search your DJ's library.</p>
+      <input id="pq" type="search" autocomplete="off" placeholder="Search song or artist…" aria-label="Search songs">
+      <ul class="list" id="pRes"></ul>
+      <p class="or">Not in the library? Type it in:</p>
+      <form id="pFree" class="rowx">
+        <input id="pTitle" maxlength="120" placeholder="Song title" aria-label="Song title">
+        <input id="pArtist" maxlength="120" placeholder="Artist" aria-label="Artist">
+      </form>
+      <div class="row"><button class="btn ghost" id="pCancel" type="button">Cancel</button><button class="btn" id="pUse" type="button">Use typed song</button></div>
+    </div>
   </div>
   <footer>Questions? Just reply to your DJ.</footer>
 </div>

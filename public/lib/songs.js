@@ -197,3 +197,51 @@ export function libSongs(payload) {
   if (payload.format === 'g3') return rows.map((r) => new LibSong(r[0], r[1], r[2] || 1));
   return rows.map(([key, title, artist, v]) => ({ key, title, artist, v: v || 1 }));
 }
+
+// ---------- Round 4 shared helpers (Worker + browser) ----------
+// Guest first name: required before requesting. Returns { name } or { error }. The server runs the
+// same check, so a guest page that skips it still can't send a request without a name.
+const NAME_JUNK = new Set(['asdf', 'asdfg', 'asdfgh', 'qwerty', 'qwer', 'xxx', 'none', 'null', 'undefined', 'anon', 'anonymous',
+  'noname', 'no name', 'nobody', 'na', 'n a', 'test', 'name', 'first name', 'your name', 'idk', 'nope', 'dj']);
+const NAME_BAD = /(fuck|shit|bitch|cunt|asshole|pussy|whore|slut|nigg|penis|vagina|porn)/i;
+export const NAME_MAX = 30;
+export function checkGuestName(raw) {
+  const name = clean(raw).replace(/[<>"`\\{}[\]=]/g, '').replace(/\s+/g, ' ').trim();
+  if (!name) return { error: 'Please enter your first name.' };
+  if ([...name].length > NAME_MAX) return { error: `Please keep it under ${NAME_MAX} characters.` };
+  if (!/\p{L}/u.test(name)) return { error: 'Please enter your first name (letters, please).' };
+  if (/https?:|www\.|\.(com|net|org|io)\b|@/i.test(name)) return { error: 'Just your first name, please.' };
+  const n = norm(name);
+  if (/^(.)\1{2,}$/.test(n.replace(/ /g, '')) || NAME_JUNK.has(n) || NAME_BAD.test(n.replace(/ /g, ''))) return { error: 'Please enter your real first name.' };
+  return { name };
+}
+
+// Track facts "bpm|key|year|genre|seconds" -> genre text ('' if none).
+export const genreOf = (info) => String(info || '').split('|')[3] || '';
+// A genre rule ("country") blocks every genre whose words contain the rule's words in order
+// ("Country", "Contemporary Country"; "hip hop" blocks "Hip Hop/Rap"). Both sides normalized.
+export const genreMatches = (ruleValue, genre) => { const g = norm(genre); return !!g && !!ruleValue && (' ' + g + ' ').includes(' ' + ruleValue + ' '); };
+export const normGenre = (s) => norm(s).slice(0, 60);
+
+// Couple's special moments, in the order they happen. `choice` = moment also asks yes / no / tell me more.
+export const MOMENTS = [
+  { id: 'prelude', label: 'Prelude', hint: 'Music while guests arrive: a style or a song' },
+  { id: 'processional', label: 'Processional' },
+  { id: 'honored_entrance', label: 'Bride / honored entrance' },
+  { id: 'recessional', label: 'Recessional' },
+  { id: 'party_entrance', label: 'Wedding party entrance' },
+  { id: 'couple_entrance', label: "Couple's grand entrance" },
+  { id: 'first_dance', label: 'First dance' },
+  { id: 'father_daughter', label: 'Father / daughter dance' },
+  { id: 'mother_son', label: 'Mother / son dance' },
+  { id: 'anniversary', label: 'Anniversary dance' },
+  { id: 'other_dance', label: 'Other special dance' },
+  { id: 'grand_march', label: 'Grand march', choice: true },
+  { id: 'cake', label: 'Cake cutting' },
+  { id: 'bouquet', label: 'Bouquet toss' },
+  { id: 'garter', label: 'Garter toss' },
+  { id: 'last_song', label: 'Last song' },
+];
+export const MOMENT_CHOICES = { yes: 'Yes', no: 'No', more: 'Tell me more' };
+// Guest requests setting chosen by the couple (the DJ can override it).
+export const GUEST_REQUESTS = { free: 'Yes, freely', discretion: "Yes, DJ's discretion", off: 'No' };

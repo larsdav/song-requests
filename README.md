@@ -7,11 +7,12 @@ Runs entirely on Cloudflare's **free tier**: one Worker (pages + API) and one D1
 | Page | URL | What it does |
 |---|---|---|
 | Root | `/` | Redirects to the active event (soonest non-archived event dated yesterday or later), else a "no event running" page |
-| Guest | `/e/<slug>` | Event name/date/theme color, instant search over the library minus that event's Do Not Play list, request with optional 120-char note, upvote, Venmo tip pill + a tip card after a request (at most once per 5 min). Shows **Now playing**, a **Your requests** list with live status (Queued · #n / Now playing / Played / Not tonight), a one-time "your song is playing" alert, and the request-window banner |
+| Guest | `/e/<slug>` | **Name page first** (first name required, remembered per event on the phone, "Not you? Change name"). Event name/date/theme color, instant search over the library minus that event's Do Not Play list, request with optional 120-char note, upvote, Venmo tip pill + a tip card after a request (at most once per 5 min). Shows **Now playing**, a **Your requests** list with live status (Queued · #n / Now playing / Played / Not tonight), a one-time "your song is playing" alert, and the request-window banner |
 | Big screen | `/e/<slug>/screen` | Landscape "Up Next" board for a TV or projector: now playing, top 7 by votes, large QR, just played, clock. Refreshes every 5 s, keeps the screen awake, has a full-screen button. No notes, no controls |
 | Table card | `/e/<slug>/card` (or `/card?event=<slug>`) | Printable QR cards in the event's color. `?layout=four` (4 per US Letter, default), `five7` (one 5×7; pick 5×7 paper in the print dialog), or `stickers` (12 two-inch stickers per Letter sheet, `&shape=round` or `square`). `/card` alone uses the active event |
-| Couple planning | `/p/<token>` | Private link for the couple (copy or regenerate it in DJ booth → Events → Edit). **Must Play** (library songs or free text, each with a note), **Do Not Play** (feeds the event's list), and **Moments** notes (first dance, parent dances, entrance, cake, last dance, other). The couple never sees guest requests or DJ controls |
-| DJ booth | `/dj` | Login, event switcher (defaults to the soonest upcoming event), tabs: **Queue / Done / Must Play / Do Not Play / Events / Library**. ▶ Playing marks the current song (one at a time), dark mode by default, 56px action buttons, sound + vibration on new requests, guest notes, pause, request window, CSV export, big-screen link. **Installable**: "Add to Home Screen" (iOS) or Install (Chrome/Android) opens it full screen as "DJ Booth" |
+| Couple planning | `/p/<token>` | Private link for the couple (copy or regenerate it in DJ booth → Events → Edit). Tabs: **Must Play** (counts toward the limit), **Nice to Play** (no limit), **Do Not Play** (songs, whole artists, genres), **Moments** (a song picker per special moment: library search or typed song, plus a notes line; grand march Yes / No / Tell me more; an "Anything else" box) and **Guest requests** (Yes, freely / Yes, DJ's discretion / No). The couple never sees guest requests, guest names or DJ controls |
+| Run sheet | `/dj/run?event=<id>` | DJ-only printable sheet (🗒️ Run sheet in the booth): event name and date, the special moments in order with song, artist, BPM/key and notes, then Must Play, Nice to Play, Do Not Play (songs, artists, genres) and the guest-requests setting. US Letter print CSS |
+| DJ booth | `/dj` | Login, event switcher (defaults to the soonest upcoming event), tabs: **Queue / Done / Couple / Do Not Play / Events / Library**. The queue shows "Requested by Sarah +4" (tap +4 for the upvoters) and names on notes. ▶ Playing marks the current song (one at a time), dark mode by default, 56px action buttons, sound + vibration on new requests, guest notes, pause, request window, CSV export, big-screen link. **Installable**: "Add to Home Screen" (iOS) or Install (Chrome/Android) opens it full screen as "DJ Booth" |
 
 ## How it works
 
@@ -28,6 +29,11 @@ Runs entirely on Cloudflare's **free tier**: one Worker (pages + API) and one D1
 - **Must Play limit:** per event, default 25, `0` = no limit, max 150. The couple page shows "X of 25", disables ⭐ and the free-text form when full, and the server refuses new items with HTTP 409. Free-text songs count. Editing the note on a song already on the list always works.
 - **Spam limits:** 8 requests per device per minute and 40 per IP per minute. Requests can be paused per event.
 - **DJ auth:** the password lives only in the Worker secret `DJ_PASSWORD`. Login returns an HMAC token derived from it, so changing the secret logs every device out. If the secret isn't set, `/dj` APIs refuse all access (HTTP 503).
+
+- **Guest names (v5):** every request and upvote needs a first name (trimmed, max 30 characters; empty, junk like "asdf", links, numbers-only and slurs are refused by `checkGuestName()` on both the phone and the server, HTTP 400). Names are stored on `votes.name` and only returned by DJ endpoints (queue, CSV "Requested by" / "Upvoted by" columns). The guest payload, big screen, couple page and `/blocked` never include them. Votes stay one per phone.
+- **Guest requests setting (v5):** `events.guest_requests` = `free` (default) / `discretion` / `off`, plus `guest_requests_by` (`couple` or `dj`). `off` shows guests a friendly closed page and the server rejects requests (HTTP 403). The DJ sees it in the status line and Couple tab and can override it in Events → Edit.
+- **Do Not Play rules (v5):** `dnp_rules` per event, kind `artist` (matched on the normalized primary artist, so "X feat. Y" counts as X) or `genre` (whole-word match on the library's genre tag, so "Country" also blocks "Contemporary Country", but "Rock" doesn't block "Rockabilly"). The matching group keys are computed once when the rule is added (SQL, inside the free-tier CPU limit), stored on the rule, re-matched after a library upload, hidden from guest search via `/api/e/<slug>/blocked` (edge-cached per rule revision) and checked again on every request. Queued songs a new rule covers are marked skipped. The couple and DJ see which rule blocks a song. Couples can only remove rules they added.
+- **Moments (v5):** stored in `events.plan_notes` as `{v:2, moments, other}`. Older free-text notes are converted on read (first dance, entrance, cake, last dance into their moments, parent dances into Father/daughter's notes, "other" into Anything else), so nothing is lost.
 
 ### Free-tier budget (D1 Free: 100,000 rows written/day, 5M rows read/day, 50 queries per request)
 A library upload creates a fresh `songs_<timestamp>` table (`PRIMARY KEY (gkey, key)` WITHOUT ROWID, no extra index, so one write per song) and inserts each 250-song chunk (server max 500) with **one** statement (`json_each` over a single JSON parameter). Commit switches the pointer and `DROP`s the old table, which costs no per-row deletes. A 35,000-song upload therefore costs about **35,000 row writes**, so up to two full re-uploads per day fit (the limit resets at 00:00 UTC, which is 7 PM Central in winter and 6 PM in summer). A wedding night with a few hundred votes is a few thousand writes.
@@ -74,6 +80,7 @@ DJ_PASSWORD=... npm run seed:sample -- --url=https://song-requests.<subdomain>.w
 Local dev: put `DJ_PASSWORD=something` in `.dev.vars` (gitignored), run `npx wrangler d1 execute song-requests --local --file=schema.sql`, then `npm run dev`.
 
 ### Upgrading an existing database
+- v4 → v5 (Round 4: guest names, Nice to Play, moments, guest-requests setting, artist/genre Do Not Play): `npx wrangler d1 execute song-requests --remote --file=migrations/0005_round4.sql` (additive `ALTER TABLE ... ADD COLUMN` plus the new `dnp_rules` table, no row rewrites), then deploy.
 - v1 → v2: `npx wrangler d1 execute song-requests --remote --file=migrations/0002_multi_event.sql`, then re-upload the library. The migration creates event 1 "Sample Wedding" (2026-11-20), moves v1 requests and votes into it, and keeps the old `songs` table until the first library upload drops it.
 - v2 → v3 (Round 2): `npx wrangler d1 execute song-requests --remote --file=migrations/0003_round2.sql`. Adds request windows, planning tokens (one per existing event), couple notes, the `must_play` table and `do_not_play.source`. Run it **before** deploying the new Worker.
 
@@ -86,14 +93,15 @@ Local dev: put `DJ_PASSWORD=something` in `.dev.vars` (gitignored), run `npx wra
 ```
 src/worker.js               Worker: API + pages
 public/                     index.html + guest.js (guest), dj.html + dj.js (DJ booth), screen.html + screen.js (big screen),
-                            plan.html + plan.js (couple), card.html, app.css
+                            plan.html + plan.js (couple), run.html + run.js (DJ run sheet), card.html, app.css
 public/dj.webmanifest, dj-sw.js, icons/   installable DJ app (PNG icons are base64-inlined by the build)
 public/lib/songs.js         shared parser + song key (browser, Worker and CLI)
 schema.sql                  D1 schema (fresh install)
 migrations/0002_multi_event.sql  v1 -> v2 upgrade
 migrations/0003_round2.sql       v2 -> v3 upgrade (Round 2)
 migrations/0004_round3.sql       v3 -> v4 upgrade (Round 3)
-test/                       grouping unit tests + DJ-pool fixture (npm test)
+migrations/0005_round4.sql       v4 -> v5 upgrade (Round 4)
+test/                       grouping + Round 4 (names, genre rules, moments) unit tests + DJ-pool fixture (npm test)
 scripts/build.mjs           inlines public/ into src/assets.gen.js (generated, gitignored)
 scripts/import-songs.mjs    CLI library uploader
 data/sample-songs.txt       SAMPLE library
@@ -107,6 +115,8 @@ data/sample-songs.txt       SAMPLE library
 - Sticker sheet spacing (2-inch cells, 3×4, 0.75" margins) isn't matched to a specific label brand; print one on plain paper and hold it over your labels first. Print with "Margins: None/Default" and scale 100%.
 - Grouping costs CPU when the library JSON is rebuilt (a 35k-song library takes about 40 ms to group and serialize on a cache miss). That's over the free plan's 10 ms CPU target, but it only happens once per library version per edge location, because the result is cached.
 - iOS can't show an install prompt; use Share → Add to Home Screen in Safari.
+- Genre rules are only as good as the library's genre tags: about 7% of tracks have none, and the names vary a lot (348 distinct, e.g. "Hip Hop/Rap" vs "Hip-Hop"), so a genre block may miss untagged songs. Artist blocks are exact on the main artist.
+- Guest names are honor system: a guest can type any first name, and a different phone can use a different name.
 
 ### Real music library (Round 4)
 

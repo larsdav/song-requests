@@ -1,4 +1,4 @@
-import { libSongs } from '/lib/songs.js';
+import { libSongs, checkGuestName } from '/lib/songs.js';
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -13,6 +13,11 @@ import { libSongs } from '/lib/songs.js';
     device = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
     localStorage.setItem('sr_device', device);
   }
+  // Guest first name, required before searching or requesting; remembered per event on this phone.
+  const nameKey = 'sr_name_' + slug;
+  let guestName = (checkGuestName(localStorage.getItem(nameKey) || '').name) || '';
+  let blocked = new Set(); // keys hidden by the event's artist / genre Do Not Play rules
+  let blockedRev = 0;
   const votedKey = 'sr_voted_' + slug;
   const voted = new Set(JSON.parse(localStorage.getItem(votedKey) || '[]'));
   const markVoted = (k) => { voted.add(k); localStorage.setItem(votedKey, JSON.stringify([...voted])); };
@@ -53,10 +58,11 @@ import { libSongs } from '/lib/songs.js';
     const d = new Date(e.date + 'T12:00:00');
     $('eventDate').textContent = isNaN(d) ? '' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
     if (e.color) document.documentElement.style.setProperty('--gold', e.color);
-    const closed = e.status !== 'active';
+    const closed = e.status !== 'active' || e.requests_off;
     $('closed').hidden = !closed;
-    if (closed) $('closed').innerHTML = '🌙 Requests for this event are closed. Thanks for dancing!';
-    $('main').hidden = closed;
+    if (e.status !== 'active') $('closed').innerHTML = '🌙 Requests for this event are closed. Thanks for dancing!';
+    else if (e.requests_off) $('closed').innerHTML = "🎶 <b>No song requests tonight.</b><br>The couple has asked the DJ to handle the music. Sit back and enjoy the party!";
+    gate(closed);
     $('pausedBanner').hidden = !e.paused || closed;
     const w = windowState();
     const wb = $('windowBanner');
@@ -79,6 +85,36 @@ import { libSongs } from '/lib/songs.js';
     return 'open';
   }
   const canRequest = () => windowState() === 'open';
+  // Show the name page, the main page, or neither (event closed / requests off).
+  function gate(closed) {
+    const need = !closed && !guestName;
+    $('nameGate').hidden = !need;
+    $('main').hidden = closed || need;
+    $('who').hidden = closed || !guestName;
+    $('whoName').textContent = guestName;
+  }
+  function askName() {
+    $('guestName').value = guestName; $('nameErr').textContent = '';
+    guestName = ''; gate(false);
+    setTimeout(() => $('guestName').focus(), 50);
+  }
+  $('nameGate').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const r = checkGuestName($('guestName').value);
+    if (r.error) { $('nameErr').textContent = r.error; $('guestName').focus(); return; }
+    guestName = r.name; localStorage.setItem(nameKey, guestName);
+    gate(!!(event && (event.status !== 'active' || event.requests_off)));
+    toast(`Hi ${guestName}! Search for a song 🎶`);
+  });
+  $('changeName').onclick = askName;
+  const isBlocked = (k) => dnp.has(k) || blocked.has(k);
+  async function loadBlocked(rev) {
+    if (rev === blockedRev) return;
+    try {
+      const j = await (await fetch(`/api/e/${slug}/blocked?r=${rev}`)).json();
+      blocked = new Set(j.keys || []); blockedRev = rev; updateHint(); renderResults();
+    } catch {}
+  }
   function statusOf(key) {
     if (playing && playing.key === key) return 'playing';
     if (reqByKey.has(key)) return 'queue';
@@ -99,7 +135,7 @@ import { libSongs } from '/lib/songs.js';
   }
   function updateHint() {
     if (!songs.length) return;
-    const n = Math.max(0, songs.length - dnp.size); // (no per-song key work: keys are computed lazily)
+    const n = Math.max(0, songs.length - dnp.size - blocked.size); // (no per-song key work: keys are computed lazily)
     $('hint').textContent = `${n.toLocaleString()} songs available`;
   }
 
@@ -124,7 +160,7 @@ import { libSongs } from '/lib/songs.js';
     out.sort((a, b) => b[0] - a[0]);
     // Do Not Play is checked only for the best matches, so a short query doesn't hash every song.
     const res = [];
-    for (const [, s] of out) { if (!dnp.has(s.key)) res.push(s); if (res.length === 40) break; }
+    for (const [, s] of out) { if (!isBlocked(s.key)) res.push(s); if (res.length === 40) break; }
     return res;
   }
 
@@ -204,6 +240,7 @@ import { libSongs } from '/lib/songs.js';
       doneByKey = new Map((data.done || []).map(([key, status, title, artist]) => [key, { status, title, artist }]));
       applyEvent(data.event);
       dnp = new Set(data.dnp);
+      if (data.event.rules_rev) loadBlocked(data.event.rules_rev); else if (blocked.size) { blocked = new Set(); blockedRev = 0; }
       requests = data.requests;
       reqByKey = new Map(requests.map((x) => [x.key, x]));
       updateHint();
@@ -236,11 +273,13 @@ import { libSongs } from '/lib/songs.js';
   async function vote(key, note, btn) {
     if (btn) btn.disabled = true;
     try {
-      const r = await fetch(`/api/e/${slug}/vote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, device, note: note || '' }) });
+      const r = await fetch(`/api/e/${slug}/vote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, device, note: note || '', name: guestName }) });
       const data = await r.json();
       if (r.ok) {
         markVoted(key);
         if (!maybeTip(data.song.title)) toast(data.created ? `🎉 Requested “${data.song.title}”` : `▲ Upvoted “${data.song.title}”`);
+      } else if (data.needName) {
+        toast(data.error, true); askName();
       } else {
         if (data.duplicate) markVoted(key);
         toast(data.error || 'Something went wrong', !data.duplicate);
@@ -268,6 +307,7 @@ import { libSongs } from '/lib/songs.js';
   let deb;
   $('q').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(renderResults, 60); });
 
+  gate(false); // name page right away when this phone has no name yet
   loadLibrary();
   loadEvent();
   setInterval(() => { if (!document.hidden) loadEvent(); }, 8000);

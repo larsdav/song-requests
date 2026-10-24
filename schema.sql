@@ -1,5 +1,6 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v4
--- Fresh install: run this file. Upgrading: run migrations/0002_multi_event.sql (from v1) then 0003_round2.sql (from v2).
+-- Song Requests schema (Cloudflare D1 / SQLite) — v5
+-- Fresh install: run this file. Upgrading: run the migrations/ files after the version you have
+-- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
 CREATE TABLE IF NOT EXISTS events (
@@ -15,11 +16,14 @@ CREATE TABLE IF NOT EXISTS events (
   open_local TEXT NOT NULL DEFAULT '',    -- request window, America/Chicago "YYYY-MM-DDTHH:MM" ('' = no limit)
   close_local TEXT NOT NULL DEFAULT '',
   plan_token TEXT NOT NULL DEFAULT '',    -- couple planning link /p/<token> (128-bit random hex)
-  plan_notes TEXT NOT NULL DEFAULT '',    -- JSON {first_dance, ...} from the couple
+  plan_notes TEXT NOT NULL DEFAULT '',    -- JSON {v:2, moments:{<id>:{title,artist,key,in_library,note,choice}}, other} from the couple
   display_name TEXT NOT NULL DEFAULT '',  -- couple names as guests see them ('' = use name)
   welcome TEXT NOT NULL DEFAULT '',       -- short welcome line, max 140 chars
   hashtag TEXT NOT NULL DEFAULT '',       -- e.g. #RogersWedding ('' = none)
-  must_limit INTEGER NOT NULL DEFAULT 25  -- couple's Must Play limit (0 = unlimited)
+  must_limit INTEGER NOT NULL DEFAULT 25, -- couple's Must Play limit (0 = unlimited)
+  guest_requests TEXT NOT NULL DEFAULT 'free',  -- couple's choice: free | discretion | off (DJ can override)
+  guest_requests_by TEXT NOT NULL DEFAULT '',   -- '' | couple | dj (who set it last)
+  rules_rev INTEGER NOT NULL DEFAULT 0          -- bumps when artist/genre Do Not Play rules change
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 
@@ -54,6 +58,7 @@ CREATE TABLE IF NOT EXISTS votes (
   ip TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '',          -- guest's first name (required since v5); only the DJ sees it
   PRIMARY KEY (event_id, song_key, device)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_votes_device_time ON votes(device, created_at);
@@ -71,7 +76,7 @@ CREATE TABLE IF NOT EXISTS do_not_play (
   PRIMARY KEY (event_id, song_key)
 ) WITHOUT ROWID;
 
--- Must Play (couple or DJ). item_key = library key, or 'f' + key for free-text songs not in the library.
+-- Must Play and Nice to Play (list column). item_key = library key, or 'f' + key for songs not in the library.
 CREATE TABLE IF NOT EXISTS must_play (
   event_id INTEGER NOT NULL,
   item_key TEXT NOT NULL,
@@ -81,7 +86,21 @@ CREATE TABLE IF NOT EXISTS must_play (
   note TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'couple',
   created_at INTEGER NOT NULL,
+  list TEXT NOT NULL DEFAULT 'must',      -- must | nice (only must counts toward must_limit)
   PRIMARY KEY (event_id, item_key)
+) WITHOUT ROWID;
+
+-- Do Not Play by artist or genre. Hidden from guest search (keys) and checked again on every request.
+CREATE TABLE IF NOT EXISTS dnp_rules (
+  event_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,                     -- artist | genre
+  value TEXT NOT NULL,                    -- normalized primary artist, or normalized genre words
+  label TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'dj',      -- dj | couple
+  keys TEXT NOT NULL DEFAULT '[]',        -- JSON group keys it covers in the current library
+  n INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (event_id, kind, value)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS meta (

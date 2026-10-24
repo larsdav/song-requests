@@ -1,4 +1,4 @@
-import { parseSongList, libSongs } from '/lib/songs.js';
+import { parseSongList, libSongs, MOMENTS, GUEST_REQUESTS } from '/lib/songs.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -11,6 +11,21 @@ let events = [];
 let eventId = Number(sessionStorage.getItem('sr_dj_event')) || null;
 let data = { requests: [] };
 let dnpItems = [];
+let dnpRules = [], rulesRev = -1, ruleByKey = new Map(); // artist / genre rules; song key -> blocking rule
+let genresLoaded = false;
+const ruleText = (r) => `${r.kind === 'artist' ? 'Artist' : 'Genre'}: ${r.label}`;
+// "Requested by Sarah +4": first requester, then upvoters (tap to list). Names are DJ-only.
+function byLine(r) {
+  if (!r.by && !(r.voters || []).some(Boolean)) return '';
+  const others = (r.voters || []).map((n) => n || 'guest');
+  return `<div class="by">🙋 Requested by <b>${esc(r.by || 'a guest')}</b>${others.length ? ` <button type="button" class="byx" data-voters>+${others.length}</button><div class="voters" hidden>Upvoted by ${others.map(esc).join(', ')}</div>` : ''}</div>`;
+}
+const noteLine = (n) => `<div>💬 ${n.name ? `<b>${esc(n.name)}:</b> ` : ''}${esc(n.note)}</div>`;
+function grText(ev) {
+  const g = (ev && ev.guest_requests) || 'free';
+  const by = ev && ev.guest_requests_by ? ` (set by ${ev.guest_requests_by === 'dj' ? 'you' : 'the couple'})` : '';
+  return g === 'free' ? '' : g === 'off' ? ` · guest requests OFF${by}` : ` · guest requests at DJ's discretion${by}`;
+}
 let plan = null; // { eventId, must, dnp, notes }
 let library = null; // [{key,title,artist,v,nt,na}] one entry per song (version group)
 let libByKey = new Map();
@@ -141,6 +156,7 @@ function renderEventSel() {
     $('dnpEventName').textContent = ev.name;
     $('mustEventName').textContent = ev.name;
     $('mustPlanUrl').textContent = planUrl(ev);
+    $('runLink').href = `/dj/run?event=${ev.id}`;
   }
 }
 $('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; render(); refresh(); };
@@ -176,7 +192,7 @@ function resetEventForm() {
   editingId = null;
   $('eventForm').reset();
   $('evNoColor').checked = true; $('evColor').value = '#f5c66b';
-  $('evMustLimit').value = '25'; $('evWelcomeN').textContent = '0/140';
+  $('evMustLimit').value = '25'; $('evWelcomeN').textContent = '0/140'; $('evGr').value = 'free'; $('evGrBy').textContent = '';
   $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
   $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
   $('planBox').hidden = true;
@@ -187,6 +203,8 @@ $('eventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value,
     display_name: $('evDisplay').value.trim(), welcome: $('evWelcome').value.trim(), hashtag: $('evHashtag').value.trim(), must_limit: $('evMustLimit').value === '' ? 25 : Number($('evMustLimit').value) };
+  const ed = editingId && events.find((x) => x.id === editingId);
+  if (ed ? (ed.guest_requests || 'free') !== $('evGr').value : $('evGr').value !== 'free') body.guest_requests = $('evGr').value; // only send a change (marks it as set by the DJ)
   const slug = $('evSlug').value.trim().toLowerCase();
   if (slug || editingId) body.slug = slug || undefined;
   try {
@@ -209,6 +227,7 @@ $('eventList').addEventListener('click', async (e) => {
     $('evNoColor').checked = !ev.color; if (ev.color) $('evColor').value = ev.color;
     $('evOpen').value = ev.open_local || ''; $('evClose').value = ev.close_local || '';
     $('evDisplay').value = ev.display_name || ''; $('evWelcome').value = ev.welcome || ''; $('evHashtag').value = ev.hashtag || '';
+    $('evGr').value = ev.guest_requests || 'free'; $('evGrBy').textContent = ev.guest_requests_by ? `Last set by ${ev.guest_requests_by === 'dj' ? 'you' : 'the couple'}` : '';
     $('evMustLimit').value = String(ev.must_limit ?? 25); $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`;
     $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev);
     $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
@@ -228,12 +247,13 @@ function render() {
   const queue = data.requests.filter((r) => r.status === 'queue');
   const nowRow = data.requests.find((r) => r.status === 'playing');
   const done = data.requests.filter((r) => r.status === 'played' || r.status === 'skipped').sort((a, b) => b.updated_at - a.updated_at);
-  $('nQueue').textContent = `(${queue.length})`; $('nDone').textContent = `(${done.length})`; $('nDnp').textContent = `(${dnpItems.length})`;
+  $('nQueue').textContent = `(${queue.length})`; $('nDone').textContent = `(${done.length})`; $('nDnp').textContent = `(${dnpItems.length + dnpRules.length})`;
   $('nMust').textContent = plan && plan.eventId === eventId ? `(${plan.must.length})` : '';
   $('nowPanel').hidden = !(tab === 'queue' && nowRow);
   if (nowRow) $('nowPanel').innerHTML = `<div class="item" style="background:none;border:0;padding:0">
       <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}${trackInfo(nowRow.info)}</div>${verChip(nowRow.key)}
-        ${nowRow.notes.length ? `<div class="notes">${nowRow.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}</div>
+        ${byLine(nowRow)}
+        ${nowRow.notes.length ? `<div class="notes">${nowRow.notes.map(noteLine).join('')}</div>` : ''}</div>
       <div class="acts"><button class="btn play" data-a="played" data-key="${esc(nowRow.key)}">✓ Done</button><button class="btn skip" data-a="undo" data-key="${esc(nowRow.key)}">↩ Back to queue</button></div></div>`;
   $('pause').checked = !!(ev && ev.paused);
   $('pause').disabled = !ev || ev.status !== 'active';
@@ -247,8 +267,8 @@ function render() {
       <div class="meta">
         <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}</div>
         <div class="a">${esc(r.artist)}${trackInfo(r.info)}</div>${verChip(r.key)}
-        <div class="when">requested ${ago(r.created_at)}</div>
-        ${r.notes.length ? `<div class="notes">${r.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}
+        ${byLine(r)}<div class="when">requested ${ago(r.created_at)}</div>
+        ${r.notes.length ? `<div class="notes">${r.notes.map(noteLine).join('')}</div>` : ''}
       </div>
       <div class="acts">${r.status === 'queue'
         ? `<button class="btn now" data-a="playing" data-key="${esc(r.key)}">▶ Playing</button><button class="btn play" data-a="played" data-key="${esc(r.key)}">✓ Played</button><button class="btn skip" data-a="skip" data-key="${esc(r.key)}">Skip</button>`
@@ -265,7 +285,8 @@ async function refresh() {
     const wantPlan = tab === 'must' || !plan || plan.eventId !== id;
     const [reqs, dnp, pl] = await Promise.all([api(`/api/dj/events/${id}/requests`), api(`/api/dj/events/${id}/dnp`), wantPlan ? api(`/api/dj/events/${id}/plan`) : null]);
     if (id !== eventId) return;
-    data = reqs; dnpItems = dnp.items;
+    data = reqs; dnpItems = dnp.items; dnpRules = dnp.rules || [];
+    if (dnp.rules_rev !== rulesRev) loadRuleKeys(id, dnp.rules_rev);
     if (pl) { plan = { eventId: id, ...pl }; renderMust(); }
     Object.assign(ev, reqs.event);
     // new-request alert
@@ -273,13 +294,15 @@ async function refresh() {
     const prev = seen.get(id);
     if (prev) { let fresh = 0; for (const k of keys) if (!prev.has(k)) fresh++; if (fresh) { chime(); toast(`🎵 ${fresh} new request${fresh > 1 ? 's' : ''}`); } }
     seen.set(id, keys);
-    $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${windowText(ev)}`;
+    $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${windowText(ev)}${grText(ev)}`;
     $('live').className = 'live';
     render(); renderDnp();
   } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } }
 }
 
 document.getElementById('tab-list').addEventListener('click', async (e) => {
+  const vx = e.target.closest('button[data-voters]');
+  if (vx) { const l = vx.nextElementSibling; l.hidden = !l.hidden; return; }
   const b = e.target.closest('button[data-a]'); if (!b) return;
   b.disabled = true;
   try { await api(`/api/dj/events/${eventId}/action`, { method: 'POST', body: JSON.stringify({ key: b.dataset.key, action: b.dataset.a }) }); }
@@ -313,7 +336,7 @@ function setTab(t) {
   $('tab-library').hidden = t !== 'library';
   $('eventBar').hidden = !(t === 'queue' || t === 'done' || t === 'dnp' || t === 'must');
   if (t === 'must') { renderMust(); refresh(); }
-  if (t === 'dnp') ensureLibrary().then(renderDnpResults);
+  if (t === 'dnp') { ensureLibrary().then(renderDnpResults); loadGenres(); }
   if (t === 'library') loadLibraryStatus();
   if (t === 'events') loadEvents();
   render();
@@ -331,8 +354,45 @@ async function ensureLibrary(force) {
   $('sampleBanner').hidden = j.source !== 'sample';
   return library;
 }
+async function loadRuleKeys(id, rev) {
+  if (!dnpRules.length) { ruleByKey = new Map(); rulesRev = rev; return; }
+  try {
+    const j = await api(`/api/dj/events/${id}/rules`);
+    if (id !== eventId) return;
+    ruleByKey = new Map();
+    for (const r of j.rules) for (const k of r.keys) if (!ruleByKey.has(k)) ruleByKey.set(k, r);
+    rulesRev = rev; renderDnpResults();
+  } catch {}
+}
+async function loadGenres() {
+  if (genresLoaded) return; genresLoaded = true;
+  try {
+    const { genres } = await api('/api/dj/genres');
+    $('djGenre').innerHTML = `<option value="">${genres.length ? 'Genre…' : 'No genre tags in the library'}</option>` + genres.filter((g) => g.n >= 3).map((g) => `<option value="${esc(g.genre)}">${esc(g.genre)} (${g.n.toLocaleString()})</option>`).join('');
+  } catch { genresLoaded = false; }
+}
+async function ruleCall(body, ok) {
+  try {
+    const j = await api(`/api/dj/events/${eventId}/dnp`, { method: 'POST', body: JSON.stringify(body) });
+    dnpItems = j.items; dnpRules = j.rules; renderDnp(); toast(ok); rulesRev = -1; refresh(); return true;
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); return false; }
+}
+$('djArtistForm').addEventListener('submit', async (e) => {
+  e.preventDefault(); const v = $('djArtist').value.trim(); if (!v) return;
+  if (await ruleCall({ rule: 'artist', value: v }, `🚫 Blocked artist: ${v}`)) $('djArtist').value = '';
+});
+$('djGenreForm').addEventListener('submit', (e) => {
+  e.preventDefault(); const v = $('djGenre').value; if (!v) return;
+  ruleCall({ rule: 'genre', value: v }, `🚫 Blocked genre: ${v}`);
+});
+$('ruleList').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-rule]'); if (!b) return;
+  ruleCall({ rule: b.dataset.rule, value: b.dataset.value, remove: true }, 'Rule removed');
+});
 function renderDnp() {
-  $('nDnp').textContent = `(${dnpItems.length})`;
+  $('nDnp').textContent = `(${dnpItems.length + dnpRules.length})`;
+  $('ruleList').innerHTML = dnpRules.length ? dnpRules.map((r) => `<span class="rulechip">🚫 ${esc(ruleText(r))} <small>${r.n.toLocaleString()} song${r.n === 1 ? '' : 's'}${r.source === 'couple' ? ' · from couple' : ''}</small><button type="button" data-rule="${esc(r.kind)}" data-value="${esc(r.value)}">Remove</button></span>`).join('')
+    : '<span class="muted">No artist or genre blocks.</span>';
   $('dnpList').innerHTML = dnpItems.length ? dnpItems.map((d) => `
     <li class="item"><div class="meta"><div class="t">🚫 ${esc(d.title)}${d.source === 'couple' ? '<span class="tag couple">from couple</span>' : ''}</div><div class="a">${esc(d.artist)}</div></div>
       <div class="acts"><button class="btn ghost" data-dnp="remove" data-key="${esc(d.key)}">Remove</button></div></li>`).join('')
@@ -347,6 +407,7 @@ function renderDnpResults() {
   const res = library.filter((s) => terms.every((t) => (s.nt + ' ' + s.na).includes(t))).slice(0, 15);
   $('dnpResults').innerHTML = res.length ? res.map((s) => `
     <li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div>${verChip(s.key)}</div>
+      ${ruleByKey.has(s.key) && !blocked.has(s.key) ? `<div class="when">🚫 Blocked by rule · ${esc(ruleText(ruleByKey.get(s.key)))}</div>` : ''}
       <div class="acts">${blocked.has(s.key) ? '<button class="btn" disabled>Blocked</button>' : `<button class="btn danger" data-dnp="add" data-key="${esc(s.key)}">🚫 Block</button>`}</div></li>`).join('')
     : '<li class="empty">No match in the library.</li>';
 }
@@ -356,24 +417,35 @@ document.addEventListener('click', async (e) => {
   b.disabled = true;
   try {
     const j = await api(`/api/dj/events/${eventId}/dnp`, { method: 'POST', body: JSON.stringify({ key: b.dataset.key, remove: b.dataset.dnp === 'remove' }) });
-    dnpItems = j.items; renderDnp(); toast(b.dataset.dnp === 'remove' ? 'Removed from Do Not Play' : 'Added to Do Not Play');
+    dnpItems = j.items; dnpRules = j.rules || dnpRules; renderDnp(); toast(b.dataset.dnp === 'remove' ? 'Removed from Do Not Play' : 'Added to Do Not Play');
     refresh();
   } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
 });
 
 // ---------- must play (couple's planning) ----------
-const NOTE_LABELS = { first_dance: 'First dance', parent_dances: 'Parent dances', entrance: 'Grand entrance', cake: 'Cake cutting', last_dance: 'Last dance', other: 'Anything else' };
+function mustRow(m, icon) {
+  return `<li class="item"><div class="meta"><div class="t">${icon} ${esc(m.title)}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
+      <div class="a">${esc(m.artist || '—')}</div>${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
+      <div class="acts"><button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`;
+}
 function renderMust() {
   if (!plan || plan.eventId !== eventId) return;
   $('nMust').textContent = `(${plan.must.length})`;
-  const notes = Object.entries(NOTE_LABELS).filter(([k]) => plan.notes[k]);
-  $('planNotes').innerHTML = notes.length ? notes.map(([k, l]) => `<div><b>${l}</b>${esc(plan.notes[k])}</div>`).join('') : '<p class="muted" style="margin:0">No notes from the couple yet.</p>';
-  const lib = libByKey;
-  $('mustList').innerHTML = plan.must.length ? plan.must.map((m) => `
-    <li class="item"><div class="meta"><div class="t">⭐ ${esc(m.title)}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
-      <div class="a">${esc(m.artist || '—')}</div>${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
-      <div class="acts"><button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`).join('')
+  $('mustCnt').textContent = String(plan.must.length); $('niceCnt').textContent = String(plan.nice.length);
+  const g = plan.guest_requests || 'free';
+  $('planGr').innerHTML = `🎤 Guest requests: <span class="grbadge ${g}">${esc(GUEST_REQUESTS[g])}</span>${plan.guest_requests_by ? ` <span class="muted">set by ${plan.guest_requests_by === 'dj' ? 'you' : 'the couple'} · change it in Events → Edit</span>` : ''}`;
+  const by = new Map(plan.moments.map((m) => [m.id, m]));
+  $('planMoments').innerHTML = MOMENTS.map((M) => {
+    const m = by.get(M.id) || {};
+    const has = m.title || m.note || m.choice;
+    const ch = m.choice ? ({ yes: 'Yes', no: 'No', more: 'Tell me more' })[m.choice] : '';
+    return `<div class="${has ? '' : 'empty'}"><b>${esc(M.label)}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
+  }).join('');
+  $('planNotes').innerHTML = plan.other ? `<div><b>Anything else</b>${esc(plan.other)}</div>` : '';
+  $('mustList').innerHTML = plan.must.length ? plan.must.map((m) => mustRow(m, '⭐')).join('')
     : '<li class="empty">No Must Play songs yet. Share the planning link with the couple.</li>';
+  $('niceList').innerHTML = plan.nice.length ? plan.nice.map((m) => mustRow(m, '🙂')).join('')
+    : '<li class="empty">No Nice to Play songs yet.</li>';
 }
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; }
@@ -392,7 +464,7 @@ document.addEventListener('click', async (e) => {
   }
   if (b.dataset.must === 'remove') {
     b.disabled = true;
-    try { const j = await api(`/api/dj/events/${ev.id}/plan`, { method: 'POST', body: JSON.stringify({ itemKey: b.dataset.key, remove: true }) }); plan = { eventId: ev.id, ...j }; renderMust(); toast('Removed from Must Play'); }
+    try { const j = await api(`/api/dj/events/${ev.id}/plan`, { method: 'POST', body: JSON.stringify({ itemKey: b.dataset.key, remove: true }) }); plan = { eventId: ev.id, ...j }; renderMust(); toast('Removed'); }
     catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
   }
 });

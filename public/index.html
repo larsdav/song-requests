@@ -20,6 +20,7 @@
     <p class="event-date" id="eventDate"></p>
     <p class="welcome" id="welcome" hidden></p>
     <button type="button" class="hashtag" id="hashtag" hidden title="Copy hashtag"></button>
+    <p class="who" id="who" hidden>Requesting as <b id="whoName"></b> · <button type="button" class="linkbtn" id="changeName">Not you? Change name</button></p>
     <a class="tip-pill" href="https://venmo.com/u/thedavidlarsen" target="_blank" rel="noopener">💸 Tip the DJ · @thedavidlarsen</a>
   </header>
 
@@ -28,7 +29,17 @@
   <div id="windowBanner" class="banner window" hidden></div>
   <div id="closed" class="closed" hidden></div>
 
-  <div id="main">
+  <!-- name page: required before searching or requesting (only the DJ sees names) -->
+  <form id="nameGate" class="namegate" hidden novalidate>
+    <h2>👋 First, what's your name?</h2>
+    <p class="muted">Your first name goes to the DJ with your requests. Only the DJ sees it.</p>
+    <label for="guestName" class="sr">First name</label>
+    <input id="guestName" maxlength="30" autocomplete="given-name" autocapitalize="words" enterkeyhint="go" placeholder="First name" required>
+    <p class="nameerr" id="nameErr" role="alert"></p>
+    <button class="btn big" id="nameGo">Start requesting 🎶</button>
+  </form>
+
+  <div id="main" hidden>
     <div id="nowCard" class="now-card" hidden>
       <div class="now-eq" aria-hidden="true"><i></i><i></i><i></i></div>
       <div class="meta"><div class="now-label">Now playing</div><div class="t" id="nowTitle"></div><div class="a" id="nowArtist"></div></div>

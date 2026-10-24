@@ -109,3 +109,16 @@ footer{color:#7d71a3;text-align:center;font-size:12px;margin-top:28px}
 .btn.status{background:transparent;color:var(--muted);border:1px solid var(--line)}
 .banner.full{background:#3d1a2a;border:1px solid var(--pink);color:#ffd0e3;margin:0 0 10px}
 h2 .count.full{background:var(--pink);color:#fff}
+
+/* ---- v5 (Round 4): guest name page ---- */
+.namegate{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:22px 18px;margin:16px 0;text-align:center}
+.namegate h2{justify-content:center;font-size:22px;margin:0 0 6px}
+.namegate .muted{color:var(--muted);font-size:14px;margin:0 0 14px}
+.namegate input{width:100%;font:inherit;font-size:20px;text-align:center;padding:16px;border-radius:16px;border:2px solid var(--line);background:var(--bg2);color:var(--text);outline:none}
+.namegate input:focus{border-color:var(--gold)}
+.namegate .btn.big{width:100%;margin-top:12px;padding:16px;font-size:18px}
+.nameerr{color:var(--red);font-size:14px;min-height:18px;margin:8px 0 0}
+.who{color:var(--muted);font-size:14px;margin:10px 0 0}
+.who b{color:var(--text)}
+.linkbtn{background:none;color:var(--gold);text-decoration:underline;padding:4px 2px;font-size:14px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
