@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table Cards · Request a Song</title>
+<style>
+  @page { size: letter portrait; margin: 0.4in; }
+  *{box-sizing:border-box}
+  body{margin:0;font-family: ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#ece8f5;color:#1b1233}
+  .controls{max-width:8.5in;margin:16px auto;padding:12px 16px;background:#fff;border-radius:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+  .controls button{font:inherit;font-weight:700;border:0;border-radius:999px;padding:10px 18px;background:#1b1233;color:#fff;cursor:pointer}
+  .controls label{font-size:14px}
+  .controls code{background:#f3effa;padding:2px 6px;border-radius:6px;font-size:13px;word-break:break-all}
+  .sheet{width:7.7in;margin:0 auto 24px;display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:4.95in;gap:0.1in;background:#fff;padding:0;box-shadow:0 2px 12px rgba(0,0,0,.1)}
+  .sheet.one{grid-template-columns:1fr;width:5in;grid-auto-rows:7in}
+  .card{border:1.5px dashed #c9bfe0;padding:0.3in 0.25in;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;position:relative;overflow:hidden}
+  .card::before{content:"";position:absolute;inset:0.12in;border:2px solid #1b1233;border-radius:14px;pointer-events:none}
+  .note{font-size:28px;line-height:1}
+  .card h1{font-size:30px;margin:4px 0 0;letter-spacing:-.5px}
+  .card .tag{font-size:13px;letter-spacing:3px;text-transform:uppercase;color:#7a6aa6;margin:0}
+  .qr{width:2.3in;height:2.3in}
+  .sheet.one .qr{width:3.3in;height:3.3in}
+  .sheet.one .card h1{font-size:42px}
+  .qr svg{width:100%;height:100%;display:block}
+  .steps{font-size:13px;line-height:1.45;margin:0;color:#3a2f55}
+  .tipline{font-size:12.5px;color:#3a2f55;margin:0;border-top:1px solid #e4def2;padding-top:6px;width:85%}
+  .tipline b{color:#008CFF}
+  .url{font-size:10px;color:#8b80a8;word-break:break-all}
+  @media print{
+    body{background:#fff}
+    .controls{display:none}
+    .sheet{box-shadow:none;margin:0 auto}
+  }
+</style>
+</head>
+<body>
+<div class="controls">
+  <button onclick="window.print()">🖨️ Print</button>
+  <label><input type="radio" name="layout" value="four" checked> 4 per US Letter page</label>
+  <label><input type="radio" name="layout" value="one"> Single 5×7 card</label>
+  <span style="font-size:13px">QR points to <code id="target"></code></span>
+</div>
+<div id="sheet" class="sheet"></div>
+<script src="/vendor/qrcode.js"></script>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const target = params.get('url') || (location.origin + '/');
+  document.getElementById('target').textContent = target;
+  const qr = qrcode(0, 'M'); qr.addData(target); qr.make();
+  const svg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true });
+  const card = () => `
+    <div class="card">
+      <div><div class="note">🪩 🎶</div><h1>Request a Song</h1><p class="tag">Live DJ requests</p></div>
+      <div class="qr">${svg}</div>
+      <p class="steps"><b>1.</b> Point your phone camera at the code<br><b>2.</b> Search for a song or artist<br><b>3.</b> Tap <b>Request</b> or <b>upvote</b> what's already on the list</p>
+      <p class="tipline">Loving the music? Tip the DJ on Venmo <b>@thedavidlarsen</b></p>
+      <div class="url">${target.replace(/^https?:\/\//, '').replace(/\/$/, '')}</div>
+    </div>`;
+  const sheet = document.getElementById('sheet');
+  function draw(layout) {
+    sheet.className = 'sheet' + (layout === 'one' ? ' one' : '');
+    sheet.innerHTML = (layout === 'one' ? [1] : [1, 2, 3, 4]).map(card).join('');
+    document.querySelector('style').sheet; // no-op
+  }
+  document.querySelectorAll('input[name=layout]').forEach((r) => r.onchange = () => draw(r.value));
+  const initial = params.get('layout') === 'one' ? 'one' : 'four';
+  document.querySelector(`input[value=${initial}]`).checked = true;
+  draw(initial);
+})();
+</script>
+</body>
+</html>

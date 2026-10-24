@@ -1,0 +1,22 @@
+{
+  "name": "song-requests",
+  "version": "1.0.0",
+  "description": "Wedding DJ song request app (Cloudflare Worker + D1)",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "wrangler dev",
+    "db:init": "wrangler d1 execute song-requests --remote --file=schema.sql",
+    "seed:sample": "node scripts/import-songs.mjs data/sample-songs.txt --replace --source=sample --apply",
+    "import-songs": "node scripts/import-songs.mjs",
+    "deploy": "wrangler deploy",
+    "bundle": "node scripts/build.mjs && esbuild src/worker.js --bundle --format=esm --outfile=dist/worker.js"
+  },
+  "license": "MIT",
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "qrcode-generator": "^2.0.4",
+    "wrangler": "^4.86.0"
+  },
+  "private": true
+}

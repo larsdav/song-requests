@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#140f24">
+<title>DJ Booth · Requests</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  .wrap{max-width:900px}
+  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 14px}
+  .tabs{display:flex;background:var(--bg2);border:1px solid var(--line);border-radius:999px;padding:4px}
+  .tabs button{background:transparent;color:var(--muted);padding:8px 16px;border-radius:999px;font-weight:700}
+  .tabs button.on{background:var(--gold);color:#2a1a00}
+  .spacer{flex:1}
+  .item .votes{min-width:54px;text-align:center;font-weight:800;font-size:20px;color:var(--gold)}
+  .item .votes small{display:block;font-size:11px;color:var(--muted);font-weight:600}
+  .item .when{color:var(--muted);font-size:12px;margin-top:2px}
+  .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .btn.play{background:var(--mint);color:#063325}
+  .btn.skip{background:transparent;border:2px solid var(--line);color:var(--text)}
+  .tag{font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle}
+  .tag.played{background:#123d30;color:var(--mint)} .tag.skipped{background:#3d1a2a;color:#ffb3cf}
+  .login{max-width:360px;margin:60px auto;text-align:center}
+  .login input{width:100%;font-size:18px;padding:14px 16px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text);margin:14px 0}
+  .switch{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px}
+  .live{width:8px;height:8px;border-radius:50%;background:var(--mint);display:inline-block;box-shadow:0 0 8px var(--mint)}
+  .live.off{background:var(--red);box-shadow:0 0 8px var(--red)}
+  @media (max-width:520px){ .item{flex-wrap:wrap} .acts{width:100%} .acts .btn{flex:1} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="loginView" class="login" hidden>
+    <div class="ball">🎧</div>
+    <h1>DJ Booth</h1>
+    <form id="loginForm">
+      <input id="pw" type="password" placeholder="DJ password" autocomplete="current-password" required>
+      <button class="btn" style="width:100%;padding:14px">Unlock</button>
+    </form>
+    <p id="loginErr" class="sub" style="color:var(--red);margin-top:10px"></p>
+  </div>
+
+  <div id="mainView" hidden>
+    <header style="display:flex;align-items:center;gap:12px">
+      <div style="flex:1">
+        <h1 style="margin:0;text-align:left">🎧 DJ Booth</h1>
+        <p class="sub"><span class="live" id="live"></span> <span id="status">Connecting…</span></p>
+      </div>
+      <a class="btn ghost" href="/card" target="_blank">🖨️ Table cards</a>
+    </header>
+    <div id="sampleBanner" class="banner sample" hidden>🧪 Using the <b>sample</b> library. Import your Serato list with <code>npm run import-songs</code>.</div>
+    <div class="bar">
+      <div class="tabs" role="tablist">
+        <button id="tabQueue" class="on">Queue <span id="nQueue"></span></button>
+        <button id="tabDone">Done <span id="nDone"></span></button>
+      </div>
+      <div class="spacer"></div>
+      <label class="switch"><input type="checkbox" id="pause"> Pause requests</label>
+      <button class="btn ghost" id="logout">Lock</button>
+    </div>
+    <ul class="list" id="list"></ul>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/dj.js"></script>
+</body>
+</html>

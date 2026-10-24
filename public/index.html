@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#140f24">
+<title>Request a Song 🎶</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="ball" aria-hidden="true">🪩</div>
+    <h1>Request a Song</h1>
+    <p class="sub">Search the DJ's library, tap to request, and upvote your favorites.</p>
+  </header>
+
+  <div id="sampleBanner" class="banner sample" hidden>🧪 <b>Sample library</b> — the DJ's real song list hasn't been loaded yet.</div>
+  <div id="pausedBanner" class="banner paused" hidden>⏸️ The DJ has paused requests for a bit. Check back soon!</div>
+
+  <div class="search">
+    <input id="q" type="search" inputmode="search" autocomplete="off" autocorrect="off" spellcheck="false"
+           placeholder="Search song or artist…" aria-label="Search songs">
+    <p class="hint" id="hint">Loading the library…</p>
+  </div>
+
+  <section id="resultsSec" hidden>
+    <h2>Results <span class="count" id="resultCount"></span></h2>
+    <ul class="list" id="results"></ul>
+  </section>
+
+  <section>
+    <h2>🔥 Requested songs <span class="count" id="reqCount">0</span></h2>
+    <ul class="list" id="requests"><li class="empty">No requests yet — be the first!</li></ul>
+  </section>
+
+  <div class="tip">
+    <p>Enjoying the music? 💸</p>
+    <a class="venmo" href="https://venmo.com/u/thedavidlarsen" target="_blank" rel="noopener">Tip the DJ <small>@thedavidlarsen</small></a>
+  </div>
+  <footer>One vote per song per phone · Played songs drop off the list</footer>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/guest.js"></script>
+</body>
+</html>

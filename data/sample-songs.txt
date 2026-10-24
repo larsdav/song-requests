@@ -1,0 +1,224 @@
+# SAMPLE DATA — NOT the DJ's real library.
+# ~200 well-known wedding songs used only until the real Serato export is imported.
+# Format: Title - Artist (one per line). Lines starting with # are ignored.
+Uptown Funk - Mark Ronson ft. Bruno Mars
+September - Earth, Wind & Fire
+Shut Up and Dance - Walk the Moon
+I Wanna Dance with Somebody (Who Loves Me) - Whitney Houston
+Don't Stop Believin' - Journey
+Mr. Brightside - The Killers
+Dancing Queen - ABBA
+Shout - The Isley Brothers
+Signed, Sealed, Delivered I'm Yours - Stevie Wonder
+Sweet Caroline - Neil Diamond
+Livin' on a Prayer - Bon Jovi
+Hey Ya! - OutKast
+Crazy in Love - Beyoncé ft. Jay-Z
+Single Ladies (Put a Ring on It) - Beyoncé
+Love on Top - Beyoncé
+Yeah! - Usher ft. Lil Jon & Ludacris
+Shake It Off - Taylor Swift
+Love Story - Taylor Swift
+You Belong with Me - Taylor Swift
+Can't Stop the Feeling! - Justin Timberlake
+SexyBack - Justin Timberlake
+Happy - Pharrell Williams
+Get Lucky - Daft Punk ft. Pharrell Williams
+Thinking Out Loud - Ed Sheeran
+Perfect - Ed Sheeran
+Shape of You - Ed Sheeran
+All of Me - John Legend
+A Thousand Years - Christina Perri
+Marry You - Bruno Mars
+Just the Way You Are - Bruno Mars
+24K Magic - Bruno Mars
+Treasure - Bruno Mars
+Locked Out of Heaven - Bruno Mars
+Valerie - Mark Ronson ft. Amy Winehouse
+Wagon Wheel - Darius Rucker
+Friends in Low Places - Garth Brooks
+Before He Cheats - Carrie Underwood
+Man! I Feel Like a Woman! - Shania Twain
+You're Still the One - Shania Twain
+Cupid Shuffle - Cupid
+Wobble - V.I.C.
+Cha Cha Slide - DJ Casper
+Macarena - Los del Río
+Y.M.C.A. - Village People
+Celebration - Kool & The Gang
+Get Down On It - Kool & The Gang
+Brick House - Commodores
+Le Freak - Chic
+Good Times - Chic
+I Will Survive - Gloria Gaynor
+Stayin' Alive - Bee Gees
+You Should Be Dancing - Bee Gees
+Boogie Wonderland - Earth, Wind & Fire
+Let's Groove - Earth, Wind & Fire
+Superstition - Stevie Wonder
+Isn't She Lovely - Stevie Wonder
+Ain't No Mountain High Enough - Marvin Gaye & Tammi Terrell
+Let's Get It On - Marvin Gaye
+My Girl - The Temptations
+I Got You (I Feel Good) - James Brown
+Twist and Shout - The Beatles
+All You Need Is Love - The Beatles
+Here Comes the Sun - The Beatles
+Can't Help Falling in Love - Elvis Presley
+Unchained Melody - The Righteous Brothers
+Stand by Me - Ben E. King
+At Last - Etta James
+The Way You Look Tonight - Frank Sinatra
+Fly Me to the Moon - Frank Sinatra
+L-O-V-E - Nat King Cole
+What a Wonderful World - Louis Armstrong
+La Vie en Rose - Édith Piaf
+Everything - Michael Bublé
+Haven't Met You Yet - Michael Bublé
+Billie Jean - Michael Jackson
+Thriller - Michael Jackson
+Don't Stop 'Til You Get Enough - Michael Jackson
+Rock with You - Michael Jackson
+Beat It - Michael Jackson
+Smooth Criminal - Michael Jackson
+Wanna Be Startin' Somethin' - Michael Jackson
+Footloose - Kenny Loggins
+Girls Just Want to Have Fun - Cyndi Lauper
+Walking on Sunshine - Katrina & The Waves
+Take On Me - a-ha
+Come On Eileen - Dexys Midnight Runners
+Jessie's Girl - Rick Springfield
+Don't You (Forget About Me) - Simple Minds
+Africa - Toto
+Your Love - The Outfield
+You Shook Me All Night Long - AC/DC
+Pour Some Sugar on Me - Def Leppard
+Bohemian Rhapsody - Queen
+Don't Stop Me Now - Queen
+Another One Bites the Dust - Queen
+Crazy Little Thing Called Love - Queen
+Brown Eyed Girl - Van Morrison
+Sweet Home Alabama - Lynyrd Skynyrd
+Margaritaville - Jimmy Buffett
+Piano Man - Billy Joel
+Uptown Girl - Billy Joel
+Love Shack - The B-52's
+Hey Jude - The Beatles
+I'm Gonna Be (500 Miles) - The Proclaimers
+Hips Don't Lie - Shakira ft. Wyclef Jean
+Waka Waka (This Time for Africa) - Shakira
+Despacito - Luis Fonsi ft. Daddy Yankee
+Gasolina - Daddy Yankee
+Danza Kuduro - Don Omar ft. Lucenzo
+Suavemente - Elvis Crespo
+Vivir Mi Vida - Marc Anthony
+Livin' la Vida Loca - Ricky Martin
+Bailando - Enrique Iglesias
+Hot in Herre - Nelly
+In da Club - 50 Cent
+Gold Digger - Kanye West ft. Jamie Foxx
+Low - Flo Rida ft. T-Pain
+Party Rock Anthem - LMFAO
+Sexy and I Know It - LMFAO
+I Gotta Feeling - The Black Eyed Peas
+Let's Get It Started - The Black Eyed Peas
+Timber - Pitbull ft. Kesha
+Give Me Everything - Pitbull ft. Ne-Yo
+Turn Down for What - DJ Snake & Lil Jon
+Shots - LMFAO ft. Lil Jon
+Get Low - Lil Jon & The East Side Boyz
+Bad Romance - Lady Gaga
+Just Dance - Lady Gaga
+Poker Face - Lady Gaga
+Shallow - Lady Gaga & Bradley Cooper
+Firework - Katy Perry
+Teenage Dream - Katy Perry
+Domino - Jessie J
+Raise Your Glass - P!nk
+Get the Party Started - P!nk
+Toxic - Britney Spears
+...Baby One More Time - Britney Spears
+Wannabe - Spice Girls
+Bye Bye Bye - *NSYNC
+Everybody (Backstreet's Back) - Backstreet Boys
+I Want It That Way - Backstreet Boys
+No Scrubs - TLC
+Waterfalls - TLC
+Say My Name - Destiny's Child
+Survivor - Destiny's Child
+Juicy - The Notorious B.I.G.
+Hypnotize - The Notorious B.I.G.
+Gin and Juice - Snoop Dogg
+California Love - 2Pac ft. Dr. Dre
+Rapper's Delight - The Sugarhill Gang
+Ice Ice Baby - Vanilla Ice
+U Can't Touch This - MC Hammer
+Jump Around - House of Pain
+Baby Got Back - Sir Mix-a-Lot
+This Is How We Do It - Montell Jordan
+Return of the Mack - Mark Morrison
+Pony - Ginuwine
+Rock Your Body - Justin Timberlake
+Blinding Lights - The Weeknd
+Levitating - Dua Lipa
+Don't Start Now - Dua Lipa
+Dance the Night - Dua Lipa
+As It Was - Harry Styles
+Watermelon Sugar - Harry Styles
+Adore You - Harry Styles
+Flowers - Miley Cyrus
+Party in the U.S.A. - Miley Cyrus
+Cruel Summer - Taylor Swift
+Anti-Hero - Taylor Swift
+Espresso - Sabrina Carpenter
+Please Please Please - Sabrina Carpenter
+Good as Hell - Lizzo
+About Damn Time - Lizzo
+Juice - Lizzo
+Cake by the Ocean - DNCE
+Sugar - Maroon 5
+Moves like Jagger - Maroon 5 ft. Christina Aguilera
+Dynamite - BTS
+Butter - BTS
+Titanium - David Guetta ft. Sia
+Wake Me Up - Avicii
+Levels - Avicii
+Don't You Worry Child - Swedish House Mafia ft. John Martin
+One More Time - Daft Punk
+Sandstorm - Darude
+Mambo No. 5 (A Little Bit of...) - Lou Bega
+Old Time Rock & Roll - Bob Seger
+Johnny B. Goode - Chuck Berry
+Hound Dog - Elvis Presley
+Jailhouse Rock - Elvis Presley
+Proud Mary - Tina Turner
+What's Love Got to Do with It - Tina Turner
+Respect - Aretha Franklin
+Think - Aretha Franklin
+Lovely Day - Bill Withers
+Ain't No Sunshine - Bill Withers
+Kiss - Prince
+Let's Go Crazy - Prince
+1999 - Prince
+Mony Mony - Billy Idol
+Rebel Yell - Billy Idol
+Tennessee Whiskey - Chris Stapleton
+Die a Happy Man - Thomas Rhett
+Body Like a Back Road - Sam Hunt
+Chicken Fried - Zac Brown Band
+Cruise - Florida Georgia Line
+Need You Now - Lady A
+Speechless - Dan + Shay
+10,000 Hours - Dan + Shay & Justin Bieber
+Bless the Broken Road - Rascal Flatts
+Then - Brad Paisley
+Amazed - Lonestar
+Marry Me - Train
+Hey, Soul Sister - Train
+I'm Yours - Jason Mraz
+Lucky - Jason Mraz & Colbie Caillat
+Home - Edward Sharpe & The Magnetic Zeros
+Ho Hey - The Lumineers
+Electric Feel - MGMT
+Dog Days Are Over - Florence + The Machine
+Shout - Tears for Fears

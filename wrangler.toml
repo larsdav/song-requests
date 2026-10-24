@@ -1,0 +1,18 @@
+name = "song-requests"
+main = "src/worker.js"
+compatibility_date = "2026-05-01"
+workers_dev = true
+
+[build]
+command = "node scripts/build.mjs"
+watch_dir = "public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "song-requests"
+database_id = "08e3bf14-125e-4a7e-8ad5-6bad329b3d67"
+
+[observability]
+enabled = true
+
+# DJ_PASSWORD is a secret: set it with `npx wrangler secret put DJ_PASSWORD` (never commit it).
