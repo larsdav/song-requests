@@ -113,4 +113,9 @@ data/sample-songs.txt       SAMPLE library
 - Convert the Rekordbox/Lexicon export: `node scripts/convert-library.mjs tracks.json library.json --report=report.json` (rows `[title, artist, "bpm|key|year|genre|seconds"]`). It drops junk rows (empty, generic "Track 01", URL titles, comedy albums, 20-minute-plus mixes), fixes messy `Artist - Title` file names, and dedupes. The library data file is gitignored: never commit it.
 - Upload: `DJ_PASSWORD=... node scripts/import-songs.mjs library.json --url=https://<worker> --source=music-library`. The banner hides when the source isn't `sample`.
 - `/api/library` is format `g3`: `songs: [[title, artist, versions?], ...]` with no group key (the browser recomputes it with `libSongs()` in `public/lib/songs.js`). Grouping runs in SQL so a cache miss stays inside the 10 ms free-tier CPU limit. About 500 KB gzipped for 32k songs, edge-cached with ETag/304.
+- Swapped rows (a well-known artist in the title column, e.g. "Debussy / Clair de lune") are flipped back in a final pass, plus a few hand-checked ones (`SWAPS`).
 - BPM, key, year, genre and duration are stored only for the DJ: the queue shows a small "124 BPM · Am" chip with the rest in the tooltip. Guests never download them.
+
+### Live deployment
+
+https://song-requests.therealdavidlarsen.workers.dev (Cloudflare account therealdavidlarsen@gmail.com, D1 `song-requests` `4d6479d4-cf36-4b47-aac2-a1fb4ef1a5fe`). Fresh install = `schema.sql` only; the `migrations/` files upgrade older databases.

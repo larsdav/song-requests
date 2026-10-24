@@ -10,7 +10,7 @@ watch_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "song-requests"
-database_id = "08e3bf14-125e-4a7e-8ad5-6bad329b3d67"
+database_id = "4d6479d4-cf36-4b47-aac2-a1fb4ef1a5fe"
 
 [observability]
 enabled = true

@@ -85,6 +85,20 @@ for (const r of tracks) {
   if (out.has(key)) { dupFiles++; continue; }
   out.set(key, [title.slice(0, 300), artist.slice(0, 300), info]);
 }
+// Final pass: un-swap rows whose "title" is a well-known artist and whose "artist" is a known title
+// that is never an artist (e.g. "Debussy" / "Clair de lune"), plus four hand-checked rows.
+const SWAPS = new Set(['bachelors of science|song for lovers', 'nfl fox|football theme', 'mr c|cha cha slide', 'debussy|prelude la fille aux cheveux de lin']);
+const nk = (x) => norm(x).replace(/[^a-z0-9]/g, '');
+const titleN = new Map(), artistN = new Map();
+for (const [t, a] of out.values()) { titleN.set(nk(t), (titleN.get(nk(t)) || 0) + 1); artistN.set(nk(a), (artistN.get(nk(a)) || 0) + 1); }
+for (const [k, row] of [...out.entries()]) {
+  const [t, a, info] = row;
+  const auto = a && (artistN.get(nk(t)) || 0) >= 2 && (titleN.get(nk(a)) || 0) >= 1 && (artistN.get(nk(a)) || 0) <= 1;
+  if (!auto && !SWAPS.has(`${norm(t)}|${norm(a)}`)) continue;
+  out.delete(k); fix('swapped title/artist corrected');
+  const k2 = songKey(a, t);
+  if (out.has(k2)) dupFiles++; else out.set(k2, [a, t, info]);
+}
 const rows = [...out.values()];
 const groups = new Set(rows.map(([t, a]) => groupKey(t, a)));
 writeFileSync(outFile, JSON.stringify(rows));
