@@ -1,3 +1,4 @@
+[hidden]{display:none!important}
 :root{
   --bg:#140f24; --bg2:#1f1738; --card:#271d46; --line:#3a2d63;
   --text:#f7f3ff; --muted:#b9add8; --gold:#f5c66b; --pink:#ff6fae; --mint:#5ee0b5; --red:#ff7a7a;
@@ -62,3 +63,24 @@ button{font:inherit;cursor:pointer;border:0}
 footer{color:#7d71a3;text-align:center;font-size:12px;margin-top:28px}
 @media (min-width: 900px){ .wrap{padding-top:36px} }
 .toast:empty{display:none}
+
+/* ---- v2 additions ---- */
+.event-date{color:var(--muted);font-size:14px;margin:2px 0 0;letter-spacing:.5px}
+.tip-pill{display:inline-flex;align-items:center;gap:6px;margin-top:12px;background:#008CFF;color:#fff;text-decoration:none;font-weight:800;font-size:14px;padding:8px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(0,140,255,.35)}
+.sheet-bg{position:fixed;inset:0;background:rgba(5,3,12,.6);backdrop-filter:blur(3px);z-index:40;display:flex;align-items:flex-end;justify-content:center;opacity:0;pointer-events:none;transition:opacity .2s}
+.sheet-bg.open{opacity:1;pointer-events:auto}
+.sheet{width:100%;max-width:520px;background:var(--bg2);border:1px solid var(--line);border-bottom:0;border-radius:22px 22px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));transform:translateY(40px);transition:transform .2s}
+.sheet-bg.open .sheet{transform:none}
+@media (min-width:700px){ .sheet-bg{align-items:center} .sheet{border-radius:22px;border-bottom:1px solid var(--line)} }
+.sheet h3{margin:0 0 2px;font-size:20px}
+.sheet .a{color:var(--muted);margin:0 0 14px}
+.sheet label{font-size:14px;color:var(--muted);display:block;margin-bottom:6px}
+.sheet textarea{width:100%;min-height:76px;resize:none;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg);color:var(--text);outline:none}
+.sheet textarea:focus{border-color:var(--gold)}
+.sheet .row{display:flex;gap:10px;margin-top:14px}
+.sheet .row .btn{flex:1;padding:14px;font-size:16px}
+.charcount{font-size:12px;color:var(--muted);text-align:right;margin-top:4px}
+.tipcard{text-align:center}
+.tipcard .big{font-size:40px;margin-bottom:4px}
+.tipcard .venmo{width:100%;justify-content:center;margin-top:6px}
+.closed{text-align:center;padding:30px 16px;border:1px dashed var(--line);border-radius:var(--radius);color:var(--muted);margin-top:16px}

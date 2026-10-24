@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#140f24">
 <title>Request a Song 🎶</title>
@@ -13,27 +14,32 @@
   <header class="hero">
     <div class="ball" aria-hidden="true">🪩</div>
     <h1>Request a Song</h1>
-    <p class="sub">Search the DJ's library, tap to request, and upvote your favorites.</p>
+    <p class="sub" id="eventName">Search the DJ's library, tap to request, and upvote your favorites.</p>
+    <p class="event-date" id="eventDate"></p>
+    <a class="tip-pill" href="https://venmo.com/u/thedavidlarsen" target="_blank" rel="noopener">💸 Tip the DJ · @thedavidlarsen</a>
   </header>
 
   <div id="sampleBanner" class="banner sample" hidden>🧪 <b>Sample library</b> — the DJ's real song list hasn't been loaded yet.</div>
   <div id="pausedBanner" class="banner paused" hidden>⏸️ The DJ has paused requests for a bit. Check back soon!</div>
+  <div id="closed" class="closed" hidden></div>
 
-  <div class="search">
-    <input id="q" type="search" inputmode="search" autocomplete="off" autocorrect="off" spellcheck="false"
-           placeholder="Search song or artist…" aria-label="Search songs">
-    <p class="hint" id="hint">Loading the library…</p>
+  <div id="main">
+    <div class="search">
+      <input id="q" type="search" inputmode="search" autocomplete="off" autocorrect="off" spellcheck="false"
+             placeholder="Search song or artist…" aria-label="Search songs">
+      <p class="hint" id="hint">Loading the library…</p>
+    </div>
+
+    <section id="resultsSec" hidden>
+      <h2>Results <span class="count" id="resultCount"></span></h2>
+      <ul class="list" id="results"></ul>
+    </section>
+
+    <section>
+      <h2>🔥 Requested songs <span class="count" id="reqCount">0</span></h2>
+      <ul class="list" id="requests"><li class="empty">No requests yet — be the first!</li></ul>
+    </section>
   </div>
-
-  <section id="resultsSec" hidden>
-    <h2>Results <span class="count" id="resultCount"></span></h2>
-    <ul class="list" id="results"></ul>
-  </section>
-
-  <section>
-    <h2>🔥 Requested songs <span class="count" id="reqCount">0</span></h2>
-    <ul class="list" id="requests"><li class="empty">No requests yet — be the first!</li></ul>
-  </section>
 
   <div class="tip">
     <p>Enjoying the music? 💸</p>
@@ -41,6 +47,33 @@
   </div>
   <footer>One vote per song per phone · Played songs drop off the list</footer>
 </div>
+
+<!-- request sheet -->
+<div class="sheet-bg" id="reqSheet" aria-hidden="true">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <h3 id="sheetTitle"></h3>
+    <p class="a" id="sheetArtist"></p>
+    <label for="note">Add a note for the DJ (optional)</label>
+    <textarea id="note" maxlength="120" placeholder="e.g. For Mom & Dad's anniversary 💛"></textarea>
+    <div class="charcount"><span id="noteCount">0</span>/120 · only the DJ sees this</div>
+    <div class="row">
+      <button class="btn ghost" id="sheetCancel" type="button">Cancel</button>
+      <button class="btn" id="sheetSend" type="button">Request 🎶</button>
+    </div>
+  </div>
+</div>
+
+<!-- tip card (shown after a successful request, at most every few minutes) -->
+<div class="sheet-bg" id="tipSheet" aria-hidden="true">
+  <div class="sheet tipcard" role="dialog" aria-modal="true">
+    <div class="big">🎉</div>
+    <h3 id="tipTitle">Request sent!</h3>
+    <p class="a">Loving the music? Tips are always appreciated, never expected.</p>
+    <a class="venmo" id="tipLink" href="https://venmo.com/u/thedavidlarsen" target="_blank" rel="noopener">Tip the DJ on Venmo <small>@thedavidlarsen</small></a>
+    <div class="row"><button class="btn ghost" id="tipClose" type="button">Maybe later</button></div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/guest.js"></script>
 </body>

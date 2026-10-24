@@ -6,7 +6,7 @@
     "build": "node scripts/build.mjs",
     "dev": "wrangler dev",
     "db:init": "wrangler d1 execute song-requests --remote --file=schema.sql",
-    "seed:sample": "node scripts/import-songs.mjs data/sample-songs.txt --replace --source=sample --apply",
+    "seed:sample": "node scripts/import-songs.mjs data/sample-songs.txt --order=title-artist --source=sample",
     "import-songs": "node scripts/import-songs.mjs",
     "deploy": "wrangler deploy",
     "bundle": "node scripts/build.mjs && esbuild src/worker.js --bundle --format=esm --outfile=dist/worker.js"

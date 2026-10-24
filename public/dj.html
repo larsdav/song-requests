@@ -2,32 +2,72 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#140f24">
 <title>DJ Booth · Requests</title>
 <link rel="stylesheet" href="/app.css">
 <style>
-  .wrap{max-width:900px}
-  .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 14px}
-  .tabs{display:flex;background:var(--bg2);border:1px solid var(--line);border-radius:999px;padding:4px}
-  .tabs button{background:transparent;color:var(--muted);padding:8px 16px;border-radius:999px;font-weight:700}
+  [hidden]{display:none!important}
+  .wrap{max-width:960px}
+  a.btn{text-decoration:none;display:inline-flex;align-items:center}
+  body.light{--bg:#f6f3fb;--bg2:#ffffff;--card:#ffffff;--line:#ddd3ee;--text:#1b1233;--muted:#5d5278;--gold:#c98a12;
+    background:#f6f3fb}
+  body.light h1{background:none;color:#1b1233}
+  body.light .btn{color:#fff;background:#1b1233}
+  body.light .btn.play{background:#0f9d6e;color:#fff}
+  body.light .btn.ghost,body.light .btn.skip{background:#fff;color:#1b1233}
+  body.light .banner.sample{background:#fff4dc;color:#6b4a00}
+  .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .top h1{margin:0;font-size:28px;text-align:left}
+  .top .grow{flex:1}
+  select,.field input,.field select{font:inherit;font-size:16px;min-height:48px;padding:10px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
+  #eventSel{max-width:100%;font-weight:700}
+  .icon{min-width:52px;min-height:52px;border-radius:14px;background:var(--bg2);border:2px solid var(--line);color:var(--text);font-size:22px}
+  .icon.off{opacity:.45}
+  .statusline{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:14px;margin:8px 0}
+  .chip{background:#3a2a10;color:#ffe2a8;border:1px dashed var(--gold);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700}
+  .tabs{display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:5px;overflow-x:auto;margin:10px 0}
+  .tabs button{flex:1;background:transparent;color:var(--muted);min-height:50px;padding:8px 14px;border-radius:14px;font-weight:800;font-size:16px;white-space:nowrap}
   .tabs button.on{background:var(--gold);color:#2a1a00}
-  .spacer{flex:1}
-  .item .votes{min-width:54px;text-align:center;font-weight:800;font-size:20px;color:var(--gold)}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 14px}
+  .toolbar .btn{min-height:48px;font-size:15px}
+  .toolbar .grow{flex:1}
+  .switch{display:flex;align-items:center;gap:10px;color:var(--text);font-weight:700;font-size:15px;min-height:48px;padding:0 14px;border:2px solid var(--line);border-radius:999px;background:var(--bg2);cursor:pointer}
+  .switch input{width:22px;height:22px}
+  .item{padding:14px 14px 14px 16px}
+  .item .t{font-size:18px}
+  .item .a{font-size:15px}
+  .item .votes{min-width:60px;text-align:center;font-weight:800;font-size:26px;color:var(--gold)}
   .item .votes small{display:block;font-size:11px;color:var(--muted);font-weight:600}
-  .item .when{color:var(--muted);font-size:12px;margin-top:2px}
-  .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .item .when{color:var(--muted);font-size:13px;margin-top:2px}
+  .notes{margin-top:8px;display:flex;flex-direction:column;gap:4px}
+  .notes div{background:var(--bg);border-left:3px solid var(--pink);padding:6px 10px;border-radius:8px;font-size:15px;white-space:normal;word-break:break-word}
+  .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .acts .btn{min-height:56px;min-width:110px;font-size:17px;border-radius:16px}
   .btn.play{background:var(--mint);color:#063325}
   .btn.skip{background:transparent;border:2px solid var(--line);color:var(--text)}
+  .btn.danger{background:#3d1a2a;color:#ffb3cf;border:2px solid #6b2a46}
   .tag{font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle}
-  .tag.played{background:#123d30;color:var(--mint)} .tag.skipped{background:#3d1a2a;color:#ffb3cf}
+  .tag.played{background:#123d30;color:var(--mint)} .tag.skipped{background:#3d1a2a;color:#ffb3cf} .tag.archived{background:var(--line);color:var(--muted)}
   .login{max-width:360px;margin:60px auto;text-align:center}
   .login input{width:100%;font-size:18px;padding:14px 16px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text);margin:14px 0}
-  .switch{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px}
-  .live{width:8px;height:8px;border-radius:50%;background:var(--mint);display:inline-block;box-shadow:0 0 8px var(--mint)}
+  .live{width:10px;height:10px;border-radius:50%;background:var(--mint);display:inline-block;box-shadow:0 0 8px var(--mint)}
   .live.off{background:var(--red);box-shadow:0 0 8px var(--red)}
-  @media (max-width:520px){ .item{flex-wrap:wrap} .acts{width:100%} .acts .btn{flex:1} }
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:14px}
+  .panel h3{margin:0 0 10px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+  .field label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px;font-weight:700}
+  .field input,.field select{width:100%}
+  .field input[type=color]{padding:4px;height:48px}
+  .muted{color:var(--muted);font-size:14px}
+  .stat{font-size:34px;font-weight:800;color:var(--gold)}
+  .progress{height:12px;background:var(--bg);border-radius:999px;overflow:hidden;border:1px solid var(--line)}
+  .progress div{height:100%;width:0;background:linear-gradient(90deg,var(--gold),var(--pink));transition:width .2s}
+  .search-dnp input{width:100%;font-size:17px;min-height:52px;padding:12px 16px;border-radius:999px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
+  code{background:var(--bg);padding:2px 6px;border-radius:6px;font-size:13px;word-break:break-all}
+  @media (max-width:560px){ .item{flex-wrap:wrap} .acts{width:100%} .acts .btn{flex:1} .top h1{font-size:24px} }
 </style>
 </head>
 <body>
@@ -37,33 +77,93 @@
     <h1>DJ Booth</h1>
     <form id="loginForm">
       <input id="pw" type="password" placeholder="DJ password" autocomplete="current-password" required>
-      <button class="btn" style="width:100%;padding:14px">Unlock</button>
+      <button class="btn" style="width:100%;padding:16px;font-size:17px">Unlock</button>
     </form>
     <p id="loginErr" class="sub" style="color:var(--red);margin-top:10px"></p>
   </div>
 
   <div id="mainView" hidden>
-    <header style="display:flex;align-items:center;gap:12px">
-      <div style="flex:1">
-        <h1 style="margin:0;text-align:left">🎧 DJ Booth</h1>
-        <p class="sub"><span class="live" id="live"></span> <span id="status">Connecting…</span></p>
-      </div>
-      <a class="btn ghost" href="/card" target="_blank">🖨️ Table cards</a>
-    </header>
-    <div id="sampleBanner" class="banner sample" hidden>🧪 Using the <b>sample</b> library. Import your Serato list with <code>npm run import-songs</code>.</div>
-    <div class="bar">
-      <div class="tabs" role="tablist">
-        <button id="tabQueue" class="on">Queue <span id="nQueue"></span></button>
-        <button id="tabDone">Done <span id="nDone"></span></button>
-      </div>
-      <div class="spacer"></div>
-      <label class="switch"><input type="checkbox" id="pause"> Pause requests</label>
-      <button class="btn ghost" id="logout">Lock</button>
+    <div class="top">
+      <h1>🎧 DJ Booth</h1>
+      <div class="grow"></div>
+      <select id="eventSel" aria-label="Event"></select>
+      <button class="icon" id="soundBtn" title="New-request sound & vibration">🔔</button>
+      <button class="icon" id="themeBtn" title="Light / dark">☀️</button>
+      <button class="icon" id="logout" title="Lock">🔒</button>
     </div>
-    <ul class="list" id="list"></ul>
+    <div class="statusline"><span class="live" id="live"></span><span id="status">Connecting…</span><span class="chip" id="unlockChip" hidden>👆 Tap anywhere to enable alert sounds</span></div>
+    <div id="sampleBanner" class="banner sample" hidden>🧪 Using the <b>sample</b> library. Upload your Serato list in the <b>Library</b> tab.</div>
+
+    <div class="tabs" role="tablist">
+      <button data-tab="queue" class="on">Queue <span id="nQueue"></span></button>
+      <button data-tab="done">Done <span id="nDone"></span></button>
+      <button data-tab="dnp">Do Not Play <span id="nDnp"></span></button>
+      <button data-tab="events">Events</button>
+      <button data-tab="library">Library</button>
+    </div>
+
+    <div id="eventBar" class="toolbar">
+      <a class="btn ghost" id="guestLink" target="_blank">📱 Guest page</a>
+      <a class="btn ghost" id="cardLink" target="_blank">🖨️ Table cards</a>
+      <button class="btn ghost" id="exportBtn">⬇️ Export CSV</button>
+      <div class="grow"></div>
+      <label class="switch"><input type="checkbox" id="pause"> Pause requests</label>
+    </div>
+
+    <section id="tab-list"><ul class="list" id="list"></ul></section>
+
+    <section id="tab-dnp" hidden>
+      <div class="panel">
+        <h3>🚫 Do Not Play — <span id="dnpEventName"></span></h3>
+        <p class="muted">Songs here are hidden from this event's guest search and can't be requested. Blocking a song that's already queued marks it skipped.</p>
+        <div class="search-dnp"><input id="dnpQ" type="search" placeholder="Search the library to block a song…" autocomplete="off"></div>
+        <ul class="list" id="dnpResults" style="margin-top:10px"></ul>
+      </div>
+      <ul class="list" id="dnpList"></ul>
+    </section>
+
+    <section id="tab-events" hidden>
+      <div class="panel" id="eventFormPanel">
+        <h3 id="eventFormTitle">➕ New event</h3>
+        <form id="eventForm" class="grid">
+          <div class="field"><label for="evName">Couple / event name</label><input id="evName" required maxlength="80" placeholder="Sam & Alex"></div>
+          <div class="field"><label for="evDate">Date</label><input id="evDate" type="date" required></div>
+          <div class="field"><label for="evColor">Theme color (optional)</label>
+            <div style="display:flex;gap:8px;align-items:center"><input id="evColor" type="color" value="#f5c66b" style="flex:1"><label class="muted" style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="evNoColor" checked> default</label></div></div>
+          <div class="field"><label for="evSlug">Guest link name (optional)</label><input id="evSlug" maxlength="41" placeholder="auto from name" pattern="[a-z0-9][a-z0-9-]{1,40}"></div>
+          <div style="display:flex;gap:8px;align-items:flex-end">
+            <button class="btn" style="min-height:48px;flex:1" id="evSave">Create event</button>
+            <button class="btn ghost" type="button" style="min-height:48px" id="evCancel" hidden>Cancel</button>
+          </div>
+        </form>
+        <p class="muted" id="evHint" style="margin:10px 0 0">Each event gets its own guest link, QR card, request list and Do Not Play list.</p>
+      </div>
+      <ul class="list" id="eventList"></ul>
+    </section>
+
+    <section id="tab-library" hidden>
+      <div class="panel">
+        <h3>📚 Shared song library</h3>
+        <div class="grid">
+          <div><div class="stat" id="libCount">–</div><div class="muted">songs</div></div>
+          <div><div class="stat" id="libUpdated" style="font-size:20px;padding-top:10px">–</div><div class="muted">last updated · source <b id="libSource"></b></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>⬆️ Replace library</h3>
+        <p class="muted">Upload a Lexicon DJ <b>Quick Copy</b> text file (<code>Artist - Title</code> or <code>Title - Artist</code>, one per line) or a CSV with Title and Artist columns. Parsed in your browser, then uploaded in chunks. All events share this library. Requests and Do Not Play lists are kept.</p>
+        <div class="grid">
+          <div class="field"><label for="libFile">File</label><input id="libFile" type="file" accept=".txt,.csv,.tsv,text/plain,text/csv"></div>
+          <div class="field"><label for="libOrder">Line order</label><select id="libOrder"><option value="auto">Auto-detect</option><option value="artist-title">Artist - Title</option><option value="title-artist">Title - Artist</option></select></div>
+        </div>
+        <div id="libPreview" class="muted" style="margin:12px 0"></div>
+        <div class="progress" id="libProgress" hidden><div></div></div>
+        <div style="display:flex;gap:8px;margin-top:12px"><button class="btn" id="libUpload" disabled style="min-height:52px;font-size:16px">Upload &amp; replace library</button></div>
+      </div>
+    </section>
   </div>
 </div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/dj.js"></script>
+<script type="module" src="/dj.js"></script>
 </body>
 </html>

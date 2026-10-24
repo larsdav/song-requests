@@ -1,91 +1,355 @@
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  let token = localStorage.getItem('sr_dj_token') || '';
-  let tab = 'queue';
-  let data = { requests: [] };
-  let timer;
+import { parseSongList } from '/lib/songs.js';
 
-  function toast(msg, err) {
-    const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
-    clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = 'toast'), 2200);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+const CHUNK = 2500;
+
+let token = localStorage.getItem('sr_dj_token') || '';
+let tab = 'queue';
+let events = [];
+let eventId = Number(sessionStorage.getItem('sr_dj_event')) || null;
+let data = { requests: [] };
+let dnpItems = [];
+let library = null; // [{key,title,artist,nt,na}]
+let timer;
+let editingId = null;
+let parsed = null;
+const seen = new Map(); // eventId -> Set of request keys already seen
+
+// ---------- prefs: theme + alerts ----------
+const prefs = { theme: localStorage.getItem('sr_dj_theme') || 'dark', sound: localStorage.getItem('sr_dj_sound') !== 'off' };
+function applyPrefs() {
+  document.body.classList.toggle('light', prefs.theme === 'light');
+  $('themeBtn').textContent = prefs.theme === 'light' ? '🌙' : '☀️';
+  $('soundBtn').classList.toggle('off', !prefs.sound);
+  $('soundBtn').textContent = prefs.sound ? '🔔' : '🔕';
+  document.querySelector('meta[name=theme-color]').content = prefs.theme === 'light' ? '#f6f3fb' : '#140f24';
+}
+$('themeBtn').onclick = () => { prefs.theme = prefs.theme === 'light' ? 'dark' : 'light'; localStorage.setItem('sr_dj_theme', prefs.theme); applyPrefs(); };
+$('soundBtn').onclick = () => { prefs.sound = !prefs.sound; localStorage.setItem('sr_dj_sound', prefs.sound ? 'on' : 'off'); applyPrefs(); if (prefs.sound) chime(); };
+applyPrefs();
+
+let audio = null;
+function unlockAudio() {
+  try {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+  } catch {}
+  updateUnlockChip();
+}
+function updateUnlockChip() { $('unlockChip').hidden = !prefs.sound || (audio && audio.state === 'running'); }
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
+document.addEventListener('keydown', unlockAudio, { capture: true });
+function chime() {
+  if (!prefs.sound) return;
+  if (audio && audio.state === 'running') {
+    const t = audio.currentTime;
+    [[880, 0], [1320, 0.16]].forEach(([f, d]) => {
+      const o = audio.createOscillator(); const g = audio.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.35, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.35);
+      o.connect(g).connect(audio.destination); o.start(t + d); o.stop(t + d + 0.4);
+    });
   }
-  const ago = (ms) => {
-    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago';
-    return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  };
+  if (navigator.vibrate) { try { navigator.vibrate([180, 80, 180]); } catch {} }
+}
 
-  async function api(path, opts = {}) {
-    const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
-    if (r.status === 401) { showLogin(); throw new Error('unauthorized'); }
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || 'error');
-    return j;
+// ---------- helpers ----------
+function toast(msg, err) {
+  const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = 'toast'), 2400);
+}
+const ago = (ms) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+};
+const fmtDate = (iso) => { const d = new Date(iso + 'T12:00:00'); return isNaN(d) ? iso : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
+const current = () => events.find((e) => e.id === eventId);
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (r.status === 401) { showLogin(); throw new Error('unauthorized'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+
+// ---------- auth ----------
+function showLogin(msg) {
+  clearInterval(timer); token = ''; localStorage.removeItem('sr_dj_token');
+  $('mainView').hidden = true; $('loginView').hidden = false; $('loginErr').textContent = msg || '';
+}
+async function showMain() {
+  $('loginView').hidden = true; $('mainView').hidden = false;
+  await loadEvents();
+  refresh();
+  clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+  updateUnlockChip();
+}
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await fetch('/api/dj/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) });
+  const j = await r.json().catch(() => ({}));
+  if (r.ok && j.token) { token = j.token; localStorage.setItem('sr_dj_token', token); $('pw').value = ''; showMain(); }
+  else $('loginErr').textContent = j.error || 'Login failed';
+});
+$('logout').onclick = () => showLogin();
+
+// ---------- events ----------
+async function loadEvents() {
+  const j = await api('/api/dj/events');
+  events = j.events;
+  if (!events.find((e) => e.id === eventId)) eventId = j.defaultId;
+  renderEventSel();
+  renderEventList();
+}
+function renderEventSel() {
+  const sel = $('eventSel');
+  const active = events.filter((e) => e.status === 'active').sort((a, b) => a.date.localeCompare(b.date));
+  const past = events.filter((e) => e.status !== 'active');
+  sel.innerHTML = (active.length ? `<optgroup label="Events">${active.map((e) => `<option value="${e.id}">${esc(e.name)} · ${esc(fmtDate(e.date))}</option>`).join('')}</optgroup>` : '') +
+    (past.length ? `<optgroup label="Archived">${past.map((e) => `<option value="${e.id}">${esc(e.name)} · ${esc(fmtDate(e.date))}</option>`).join('')}</optgroup>` : '');
+  if (eventId) sel.value = String(eventId);
+  const ev = current();
+  if (ev) {
+    $('guestLink').href = `/e/${ev.slug}`;
+    $('cardLink').href = `/e/${ev.slug}/card`;
+    $('dnpEventName').textContent = ev.name;
   }
+}
+$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; render(); refresh(); };
 
-  function showLogin(msg) {
-    clearInterval(timer); token = ''; localStorage.removeItem('sr_dj_token');
-    $('mainView').hidden = true; $('loginView').hidden = false; $('loginErr').textContent = msg || '';
+function renderEventList() {
+  const list = [...events].sort((a, b) => (a.status === b.status ? b.date.localeCompare(a.date) : a.status === 'active' ? -1 : 1));
+  $('eventList').innerHTML = list.length ? list.map((e) => `
+    <li class="item">
+      <div class="votes" style="font-size:20px">${e.queued}<small>queued</small></div>
+      <div class="meta">
+        <div class="t">${e.color ? `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${esc(e.color)};margin-right:6px"></span>` : ''}${esc(e.name)}${e.status === 'archived' ? '<span class="tag archived">archived</span>' : ''}${e.id === eventId ? '<span class="tag played">selected</span>' : ''}</div>
+        <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}</div>
+        <div class="when"><code>/e/${esc(e.slug)}</code></div>
+      </div>
+      <div class="acts">
+        <button class="btn ghost" data-ev="open" data-id="${e.id}">Open</button>
+        <button class="btn ghost" data-ev="edit" data-id="${e.id}">Edit</button>
+        ${e.status === 'active' ? `<button class="btn danger" data-ev="archive" data-id="${e.id}">Archive</button>` : `<button class="btn ghost" data-ev="restore" data-id="${e.id}">Restore</button>`}
+      </div>
+    </li>`).join('') : '<li class="empty">No events yet. Create one above.</li>';
+}
+function resetEventForm() {
+  editingId = null;
+  $('eventForm').reset();
+  $('evNoColor').checked = true; $('evColor').value = '#f5c66b';
+  $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
+  $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
+}
+$('evCancel').onclick = resetEventForm;
+$('eventForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value };
+  const slug = $('evSlug').value.trim().toLowerCase();
+  if (slug || editingId) body.slug = slug || undefined;
+  try {
+    const j = editingId
+      ? await api(`/api/dj/events/${editingId}`, { method: 'PATCH', body: JSON.stringify(body) })
+      : await api('/api/dj/events', { method: 'POST', body: JSON.stringify(body) });
+    toast(editingId ? 'Event saved' : `Event created: /e/${j.event.slug}`);
+    if (!editingId) { eventId = j.event.id; sessionStorage.setItem('sr_dj_event', String(eventId)); }
+    resetEventForm();
+    await loadEvents(); refresh();
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+});
+$('eventList').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-ev]'); if (!b) return;
+  const id = Number(b.dataset.id); const ev = events.find((x) => x.id === id); if (!ev) return;
+  if (b.dataset.ev === 'open') { eventId = id; sessionStorage.setItem('sr_dj_event', String(id)); renderEventSel(); setTab('queue'); refresh(); return; }
+  if (b.dataset.ev === 'edit') {
+    editingId = id;
+    $('evName').value = ev.name; $('evDate').value = ev.date; $('evSlug').value = ev.slug;
+    $('evNoColor').checked = !ev.color; if (ev.color) $('evColor').value = ev.color;
+    $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
+    $('evHint').textContent = 'Changing the guest link name breaks QR cards you already printed for this event.';
+    $('eventFormPanel').scrollIntoView({ behavior: 'smooth' });
+    return;
   }
-  function showMain() { $('loginView').hidden = true; $('mainView').hidden = false; refresh(); clearInterval(timer); timer = setInterval(refresh, 5000); }
+  const status = b.dataset.ev === 'archive' ? 'archived' : 'active';
+  if (status === 'archived' && !confirm(`Archive “${ev.name}”? Guests won't be able to request anymore. You can restore it later.`)) return;
+  try { await api(`/api/dj/events/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }); toast(status === 'archived' ? 'Archived' : 'Restored'); await loadEvents(); refresh(); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+});
 
-  $('loginForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const r = await fetch('/api/dj/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.token) { token = j.token; localStorage.setItem('sr_dj_token', token); $('pw').value = ''; showMain(); }
-    else $('loginErr').textContent = j.error || 'Login failed';
-  });
-  $('logout').onclick = () => showLogin();
+// ---------- requests ----------
+function render() {
+  const ev = current();
+  const queue = data.requests.filter((r) => r.status === 'queue');
+  const done = data.requests.filter((r) => r.status !== 'queue').sort((a, b) => b.updated_at - a.updated_at);
+  $('nQueue').textContent = `(${queue.length})`; $('nDone').textContent = `(${done.length})`; $('nDnp').textContent = `(${dnpItems.length})`;
+  $('pause').checked = !!(ev && ev.paused);
+  $('pause').disabled = !ev || ev.status !== 'active';
+  if (tab !== 'queue' && tab !== 'done') return;
+  const rows = tab === 'queue' ? queue : done;
+  if (!ev) { $('list').innerHTML = '<li class="empty">No events yet — create one in the Events tab.</li>'; return; }
+  if (!rows.length) { $('list').innerHTML = `<li class="empty">${tab === 'queue' ? (ev.status === 'archived' ? 'This event is archived.' : 'No requests in the queue yet.') : 'Nothing played or skipped yet.'}</li>`; return; }
+  $('list').innerHTML = rows.map((r) => `
+    <li class="item">
+      <div class="votes">${r.votes}<small>vote${r.votes == 1 ? '' : 's'}</small></div>
+      <div class="meta">
+        <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}</div>
+        <div class="a">${esc(r.artist)}</div>
+        <div class="when">requested ${ago(r.created_at)}</div>
+        ${r.notes.length ? `<div class="notes">${r.notes.map((n) => `<div>💬 ${esc(n.note)}</div>`).join('')}</div>` : ''}
+      </div>
+      <div class="acts">${r.status === 'queue'
+        ? `<button class="btn play" data-a="played" data-key="${esc(r.key)}">✓ Played</button><button class="btn skip" data-a="skip" data-key="${esc(r.key)}">Skip</button>`
+        : `<button class="btn ghost" data-a="undo" data-key="${esc(r.key)}">↩ Undo</button>`}</div>
+    </li>`).join('');
+}
 
-  function render() {
-    const queue = data.requests.filter((r) => r.status === 'queue');
-    const done = data.requests.filter((r) => r.status !== 'queue').sort((a, b) => b.updated_at - a.updated_at);
-    $('nQueue').textContent = `(${queue.length})`; $('nDone').textContent = `(${done.length})`;
-    $('tabQueue').className = tab === 'queue' ? 'on' : ''; $('tabDone').className = tab === 'done' ? 'on' : '';
-    $('pause').checked = !!data.paused;
-    $('sampleBanner').hidden = data.librarySource !== 'sample';
-    const rows = tab === 'queue' ? queue : done;
-    if (!rows.length) { $('list').innerHTML = `<li class="empty">${tab === 'queue' ? 'No requests in the queue yet.' : 'Nothing played or skipped yet.'}</li>`; return; }
-    $('list').innerHTML = rows.map((r) => `
-      <li class="item">
-        <div class="votes">${r.votes}<small>vote${r.votes == 1 ? '' : 's'}</small></div>
-        <div class="meta">
-          <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}</div>
-          <div class="a">${esc(r.artist)}</div>
-          <div class="when">requested ${ago(r.created_at)}</div>
-        </div>
-        <div class="acts">${r.status === 'queue'
-          ? `<button class="btn play" data-a="played" data-id="${r.id}">✓ Played</button><button class="btn skip" data-a="skip" data-id="${r.id}">Skip</button>`
-          : `<button class="btn ghost" data-a="undo" data-id="${r.id}">↩ Undo</button>`}</div>
-      </li>`).join('');
-  }
+async function refresh() {
+  const ev = current();
+  try {
+    if (!ev) { render(); $('status').textContent = 'No events yet'; return; }
+    const id = ev.id;
+    const [reqs, dnp] = await Promise.all([api(`/api/dj/events/${id}/requests`), api(`/api/dj/events/${id}/dnp`)]);
+    if (id !== eventId) return;
+    data = reqs; dnpItems = dnp.items;
+    Object.assign(ev, reqs.event);
+    // new-request alert
+    const keys = new Set(reqs.requests.map((r) => r.key));
+    const prev = seen.get(id);
+    if (prev) { let fresh = 0; for (const k of keys) if (!prev.has(k)) fresh++; if (fresh) { chime(); toast(`🎵 ${fresh} new request${fresh > 1 ? 's' : ''}`); } }
+    seen.set(id, keys);
+    $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${ev.paused ? ' · requests PAUSED' : ''}`;
+    $('live').className = 'live';
+    render(); renderDnp();
+  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = 'Connection lost, retrying…'; $('live').className = 'live off'; } }
+}
 
-  async function refresh() {
-    try {
-      data = await api('/api/dj/requests');
-      $('status').textContent = `Live · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${data.paused ? ' · requests PAUSED' : ''}`;
-      $('live').className = 'live';
-      render();
-    } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = 'Connection lost, retrying…'; $('live').className = 'live off'; } }
-  }
+$('list').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-a]'); if (!b) return;
+  b.disabled = true;
+  try { await api(`/api/dj/events/${eventId}/action`, { method: 'POST', body: JSON.stringify({ key: b.dataset.key, action: b.dataset.a }) }); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  refresh();
+});
+$('pause').onchange = async (e) => {
+  try { await api(`/api/dj/events/${eventId}`, { method: 'PATCH', body: JSON.stringify({ paused: e.target.checked }) }); toast(e.target.checked ? 'Requests paused' : 'Requests open'); await loadEvents(); }
+  catch (err) { toast(err.message, true); }
+  refresh();
+};
+$('exportBtn').onclick = async () => {
+  const ev = current(); if (!ev) return;
+  try {
+    const r = await fetch(`/api/dj/events/${ev.id}/export.csv`, { headers: { authorization: 'Bearer ' + token } });
+    if (!r.ok) throw new Error('Export failed');
+    const blob = await r.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `requests-${ev.slug}-${ev.date}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (err) { toast(err.message, true); }
+};
 
-  document.addEventListener('click', async (e) => {
-    const b = e.target.closest('button[data-a]');
-    if (!b) return;
-    b.disabled = true;
-    try { await api('/api/dj/action', { method: 'POST', body: JSON.stringify({ songId: Number(b.dataset.id), action: b.dataset.a }) }); }
-    catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+// ---------- tabs ----------
+function setTab(t) {
+  tab = t;
+  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  $('tab-list').hidden = !(t === 'queue' || t === 'done');
+  $('tab-dnp').hidden = t !== 'dnp';
+  $('tab-events').hidden = t !== 'events';
+  $('tab-library').hidden = t !== 'library';
+  $('eventBar').hidden = !(t === 'queue' || t === 'done' || t === 'dnp');
+  if (t === 'dnp') ensureLibrary().then(renderDnpResults);
+  if (t === 'library') loadLibraryStatus();
+  if (t === 'events') loadEvents();
+  render();
+}
+document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
+
+// ---------- do not play ----------
+async function ensureLibrary(force) {
+  if (library && !force) return library;
+  const r = await fetch('/api/library', { cache: force ? 'no-cache' : 'default' });
+  const j = await r.json();
+  library = j.songs.map(([key, title, artist]) => ({ key, title, artist, nt: norm(title), na: norm(artist) }));
+  $('sampleBanner').hidden = j.source !== 'sample';
+  return library;
+}
+function renderDnp() {
+  $('nDnp').textContent = `(${dnpItems.length})`;
+  $('dnpList').innerHTML = dnpItems.length ? dnpItems.map((d) => `
+    <li class="item"><div class="meta"><div class="t">🚫 ${esc(d.title)}</div><div class="a">${esc(d.artist)}</div></div>
+      <div class="acts"><button class="btn ghost" data-dnp="remove" data-key="${esc(d.key)}">Remove</button></div></li>`).join('')
+    : '<li class="empty">No blocked songs for this event.</li>';
+  renderDnpResults();
+}
+function renderDnpResults() {
+  const q = norm($('dnpQ').value);
+  if (!q || !library) { $('dnpResults').innerHTML = ''; return; }
+  const terms = q.split(' ');
+  const blocked = new Set(dnpItems.map((d) => d.key));
+  const res = library.filter((s) => terms.every((t) => (s.nt + ' ' + s.na).includes(t))).slice(0, 15);
+  $('dnpResults').innerHTML = res.length ? res.map((s) => `
+    <li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>
+      <div class="acts">${blocked.has(s.key) ? '<button class="btn" disabled>Blocked</button>' : `<button class="btn danger" data-dnp="add" data-key="${esc(s.key)}">🚫 Block</button>`}</div></li>`).join('')
+    : '<li class="empty">No match in the library.</li>';
+}
+$('dnpQ').addEventListener('input', () => { clearTimeout(renderDnpResults._t); renderDnpResults._t = setTimeout(renderDnpResults, 60); });
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-dnp]'); if (!b) return;
+  b.disabled = true;
+  try {
+    const j = await api(`/api/dj/events/${eventId}/dnp`, { method: 'POST', body: JSON.stringify({ key: b.dataset.key, remove: b.dataset.dnp === 'remove' }) });
+    dnpItems = j.items; renderDnp(); toast(b.dataset.dnp === 'remove' ? 'Removed from Do Not Play' : 'Added to Do Not Play');
     refresh();
-  });
-  $('tabQueue').onclick = () => { tab = 'queue'; render(); };
-  $('tabDone').onclick = () => { tab = 'done'; render(); };
-  $('pause').onchange = async (e) => {
-    try { await api('/api/dj/pause', { method: 'POST', body: JSON.stringify({ paused: e.target.checked }) }); toast(e.target.checked ? 'Requests paused' : 'Requests open'); }
-    catch (err) { toast(err.message, true); }
-    refresh();
-  };
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
+});
 
-  if (token) showMain(); else showLogin();
-})();
+// ---------- library upload ----------
+async function loadLibraryStatus() {
+  try {
+    const s = await api('/api/dj/library');
+    $('libCount').textContent = s.count.toLocaleString();
+    $('libUpdated').textContent = s.updated ? new Date(s.updated).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never';
+    $('libSource').textContent = s.source || '—';
+  } catch {}
+}
+async function parseSelected() {
+  const f = $('libFile').files[0];
+  parsed = null; $('libUpload').disabled = true;
+  if (!f) { $('libPreview').textContent = ''; return; }
+  const text = await f.text();
+  parsed = parseSongList(text, { order: $('libOrder').value });
+  const sample = parsed.songs.slice(0, 5).map((s) => `<li><b>${esc(s.title)}</b> — ${esc(s.artist)}</li>`).join('');
+  $('libPreview').innerHTML = parsed.songs.length
+    ? `<b>${parsed.songs.length.toLocaleString()}</b> unique songs found in <b>${esc(f.name)}</b> (${parsed.total.toLocaleString()} rows, ${parsed.skipped.length} unreadable lines skipped). Read as: <b>${esc(parsed.order)}</b>. Check that titles and artists aren't swapped:<ul>${sample}</ul>`
+    : `No songs found in ${esc(f.name)}. Expected one “Artist - Title” per line or a CSV with Title and Artist columns.`;
+  $('libUpload').disabled = !parsed.songs.length;
+}
+$('libFile').onchange = parseSelected;
+$('libOrder').onchange = parseSelected;
+$('libUpload').onclick = async () => {
+  if (!parsed || !parsed.songs.length) return;
+  if (!confirm(`Replace the shared library with ${parsed.songs.length.toLocaleString()} songs?`)) return;
+  const bar = $('libProgress'); const fill = bar.firstElementChild;
+  bar.hidden = false; fill.style.width = '2%'; $('libUpload').disabled = true;
+  try {
+    const { uploadId } = await api('/api/dj/library/begin', { method: 'POST', body: '{}' });
+    const songs = parsed.songs.map((s) => [s.title, s.artist]);
+    for (let i = 0; i < songs.length; i += CHUNK) {
+      await api('/api/dj/library/chunk', { method: 'POST', body: JSON.stringify({ uploadId, songs: songs.slice(i, i + CHUNK) }) });
+      fill.style.width = `${Math.round(((i + CHUNK) / songs.length) * 95)}%`;
+    }
+    const name = ($('libFile').files[0]?.name || 'upload').replace(/\.[^.]+$/, '');
+    const c = await api('/api/dj/library/commit', { method: 'POST', body: JSON.stringify({ uploadId, source: name }) });
+    fill.style.width = '100%';
+    toast(`Library replaced: ${c.count.toLocaleString()} songs`);
+    $('libFile').value = ''; parsed = null; $('libPreview').textContent = '';
+    library = null; await ensureLibrary(true);
+    loadLibraryStatus();
+  } catch (err) { if (err.message !== 'unauthorized') toast('Upload failed: ' + err.message, true); }
+  finally { setTimeout(() => { bar.hidden = true; fill.style.width = '0'; }, 1200); $('libUpload').disabled = !parsed; }
+};
+
+ensureLibrary().catch(() => {});
+if (token) showMain(); else showLogin();
