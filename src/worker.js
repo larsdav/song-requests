@@ -183,6 +183,21 @@ const libCacheKey = (url, version) => new Request(new URL(`/__libcache/${LIB_FOR
 const evCacheKey = (url, slug) => new Request(new URL(`/__evcache/${slug}`, url).toString());
 async function purgeEvent(url, slug) { try { await caches.default.delete(evCacheKey(url, slug)); } catch {} }
 
+// ---------- change counter (events.rev) ----------
+// Every write that changes what the DJ booth, guests or the big screen show bumps events.rev by one, in
+// the same batch as the write. The DJ booth and big screen poll with ?rev=<last seen>; when nothing
+// changed they get a tiny {unchanged:true, rev} reply instead of the full payload (no heavy reads).
+// Clients that don't send ?rev (older cached JS) always get the full payload.
+const bumpRev = (db, eventId) => db.prepare('UPDATE events SET rev = rev + 1 WHERE id = ?').bind(eventId);
+// A library upload or regroup changes every event's DJ data (track info, grouped keys).
+const bumpAllRevs = (db) => db.prepare('UPDATE events SET rev = rev + 1');
+// "?rev=12" -> 12; missing or malformed -> null (= send the full payload).
+function sinceRev(url) {
+  const v = new URL(url).searchParams.get('rev');
+  return v !== null && /^\d{1,15}$/.test(v) ? Number(v) : null;
+}
+const unchanged = (rev) => json({ unchanged: true, rev, now: Date.now() });
+
 // ---------- shared library ----------
 async function library(request, env, ctx) {
   const meta = await getMeta(env.DB);
@@ -255,13 +270,26 @@ const ruleLabel = (r) => `${r.kind === 'artist' ? 'Artist' : 'Genre'}: ${r.label
 
 // ---------- guest API ----------
 // One cheap, edge-cached payload per event: event info + do-not-play keys + queue.
+// The big screen sends ?rev=<last seen>; guests don't (their polls are served from the 4 s edge cache).
 async function guestEvent(request, env, ctx, slug) {
   const cacheKey = evCacheKey(request.url, slug);
+  const since = sinceRev(request.url);
   const hit = await caches.default.match(cacheKey);
-  if (hit) return new Response(hit.body, hit);
+  if (hit) {
+    const hitRev = Number(hit.headers.get('x-rev'));
+    if (since === null || !hit.headers.has('x-rev') || hitRev > since) return new Response(hit.body, hit);
+    if (hitRev === since) return unchanged(since);
+    // The cached copy is older than what this screen already has (cache from before a write): ask D1.
+  }
   const db = env.DB;
+  if (since !== null) {
+    const row = await db.prepare('SELECT rev FROM events WHERE slug = ?').bind(slug).first();
+    if (!row) return json({ error: 'Event not found' }, 404);
+    if (Number(row.rev) === since) return unchanged(since);
+  }
   const ev = await db.prepare('SELECT * FROM events WHERE slug = ?').bind(slug).first();
   if (!ev) return json({ error: 'Event not found' }, 404);
+  const rev = Number(ev.rev || 0);
   const [dnp, reqs, playing, done] = await db.batch([
     db.prepare('SELECT song_key FROM do_not_play WHERE event_id = ?').bind(ev.id),
     db.prepare(`SELECT song_key AS key, title, artist, votes, created_at FROM requests
@@ -272,10 +300,10 @@ async function guestEvent(request, env, ctx, slug) {
   ]);
   // No notes, devices or IPs in here: this payload is public (guest page + big screen).
   const res = new Response(JSON.stringify({
-    event: publicEvent(ev), now: Date.now(), dnp: dnp.results.map((r) => r.song_key), requests: reqs.results,
+    event: publicEvent(ev), rev, now: Date.now(), dnp: dnp.results.map((r) => r.song_key), requests: reqs.results,
     playing: playing.results[0] || null,
     done: done.results.map((r) => [r.song_key, r.status, r.title, r.artist, r.updated_at]),
-  }), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': `public, max-age=${GUEST_CACHE_SECONDS}` } });
+  }), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': `public, max-age=${GUEST_CACHE_SECONDS}`, 'x-rev': String(rev) } });
   ctx.waitUntil(caches.default.put(cacheKey, res.clone()));
   const out = new Response(res.body, res);
   out.headers.set('cache-control', 'no-store');
@@ -360,6 +388,7 @@ async function vote(request, env, slug) {
       .bind(ev.id, key, device, ip, note, now, who.name),
     db.prepare(`UPDATE requests SET votes = (SELECT COUNT(*) FROM votes WHERE event_id = ?1 AND song_key = ?2)
                 WHERE event_id = ?1 AND song_key = ?2`).bind(ev.id, key),
+    bumpRev(db, ev.id),
   ]);
   await purgeEvent(request.url, slug);
   if (res[1].meta.changes === 0) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
@@ -431,7 +460,7 @@ async function updateEvent(request, env, ev) {
     next.slug = s;
   }
   const r = await env.DB.prepare(`UPDATE events SET name = ?, event_date = ?, theme_color = ?, status = ?, paused = ?, slug = ?, open_local = ?, close_local = ?,
-                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, updated_at = ?
+                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, updated_at = ?, rev = rev + 1
                                   WHERE id = ? RETURNING *`)
     .bind(next.name, next.event_date, next.theme_color, next.status, next.paused, next.slug, w.open, w.close,
       x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests,
@@ -441,7 +470,7 @@ async function updateEvent(request, env, ev) {
   return json({ ok: true, event: djEvent(r) });
 }
 async function regenPlanToken(request, env, ev) {
-  const r = await env.DB.prepare('UPDATE events SET plan_token = ?, updated_at = ? WHERE id = ? RETURNING *').bind(newToken(), Date.now(), ev.id).first();
+  const r = await env.DB.prepare('UPDATE events SET plan_token = ?, updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING *').bind(newToken(), Date.now(), ev.id).first();
   return json({ ok: true, event: djEvent(r) });
 }
 
@@ -460,7 +489,7 @@ async function djRequests(env, ev) {
     if (v.note) g.notes.push({ note: v.note, at: v.created_at, name: v.name || '' });
   }
   const info = await libInfo(db, reqs.results.map((r) => r.key));
-  return { event: djEvent(ev), requests: reqs.results.map((r) => {
+  return { event: djEvent(ev), rev: Number(ev.rev || 0), requests: reqs.results.map((r) => {
     const g = byKey.get(r.key) || { names: [], notes: [] };
     return { ...r, by: g.names[0] || '', voters: g.names.slice(1), notes: g.notes, info: info.get(r.key) || [] };
   }) };
@@ -488,15 +517,22 @@ async function djAction(request, env, ev) {
   const db = env.DB;
   const now = Date.now();
   let r;
+  // The rev bump only fires when the request row really changed (same batch = same transaction).
+  const bump = db.prepare('UPDATE events SET rev = rev + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM requests WHERE event_id = ?1 AND song_key = ?2 AND status = ?3 AND updated_at = ?4)')
+    .bind(ev.id, key, status, now);
   if (status === 'playing') {
     // One "now playing" per event: whatever was playing becomes played, in the same transaction.
     const res = await db.batch([
       db.prepare(`UPDATE requests SET status = 'played', updated_at = ? WHERE event_id = ? AND status = 'playing' AND song_key <> ?`).bind(now, ev.id, key),
       db.prepare(`UPDATE requests SET status = 'playing', updated_at = ? WHERE event_id = ? AND song_key = ?`).bind(now, ev.id, key),
+      bump,
     ]);
     r = res[1];
   } else {
-    r = await db.prepare('UPDATE requests SET status = ?, updated_at = ? WHERE event_id = ? AND song_key = ?').bind(status, now, ev.id, key).run();
+    [r] = await db.batch([
+      db.prepare('UPDATE requests SET status = ?, updated_at = ? WHERE event_id = ? AND song_key = ?').bind(status, now, ev.id, key),
+      bump,
+    ]);
   }
   if (!r.meta.changes) return json({ error: 'No such request' }, 404);
   await purgeEvent(request.url, ev.slug);
@@ -518,6 +554,7 @@ async function addDnp(db, ev, song, source) {
     db.prepare('INSERT OR IGNORE INTO do_not_play (event_id, song_key, title, artist, created_at, source) VALUES (?, ?, ?, ?, ?, ?)').bind(ev.id, song.key, song.title, song.artist, now, source),
     // A blocked song that's already in the queue drops out as skipped.
     db.prepare(`UPDATE requests SET status = 'skipped', updated_at = ? WHERE event_id = ? AND song_key = ? AND status = 'queue'`).bind(now, ev.id, song.key),
+    bumpRev(db, ev.id),
   ]);
 }
 async function dnpChange(request, env, ev) {
@@ -531,7 +568,7 @@ async function dnpChange(request, env, ev) {
   if (!key || !KEY_RE.test(key) && !key.startsWith('v1-')) return json({ error: 'Bad song' }, 400);
   const db = env.DB;
   if (b.remove) {
-    await db.prepare('DELETE FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key).run();
+    await db.batch([db.prepare('DELETE FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key), bumpRev(db, ev.id)]);
   } else {
     const song = await findSong(db, await getMeta(db), key);
     if (!song) return json({ error: 'Song not found in the library' }, 404);
@@ -589,7 +626,7 @@ async function ruleChange(request, env, ev, b, source) {
     const value = String(b.value || '');
     await db.batch([
       db.prepare(`DELETE FROM dnp_rules WHERE event_id = ? AND kind = ? AND value = ?${source === 'couple' ? " AND source = 'couple'" : ''}`).bind(ev.id, kind, value),
-      db.prepare('UPDATE events SET rules_rev = ? WHERE id = ?').bind(now, ev.id),
+      db.prepare('UPDATE events SET rules_rev = ?, rev = rev + 1 WHERE id = ?').bind(now, ev.id),
     ]);
   } else {
     const label = cleanNote(b.value || '').slice(0, 80);
@@ -610,7 +647,7 @@ async function ruleChange(request, env, ev, b, source) {
     await db.batch([
       db.prepare('INSERT INTO dnp_rules (event_id, kind, value, label, source, keys, n, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(ev.id, kind, value, label, source, JSON.stringify(keys), keys.length, now),
       db.prepare(`UPDATE requests SET status = 'skipped', updated_at = ? WHERE event_id = ? AND status = 'queue' AND song_key IN (SELECT value FROM json_each(?))`).bind(now, ev.id, JSON.stringify(keys)),
-      db.prepare('UPDATE events SET rules_rev = ? WHERE id = ?').bind(now, ev.id),
+      db.prepare('UPDATE events SET rules_rev = ?, rev = rev + 1 WHERE id = ?').bind(now, ev.id),
     ]);
   }
   await purgeEvent(request.url, ev.slug);
@@ -701,7 +738,7 @@ async function planMust(request, env, ev) {
   if (b.remove) {
     const k = String(b.itemKey || '');
     if (!ITEM_RE.test(k)) return json({ error: 'Bad item' }, 400);
-    await db.prepare('DELETE FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, k).run();
+    await db.batch([db.prepare('DELETE FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, k), bumpRev(db, ev.id)]);
     return planGet(env, ev);
   }
   const list = b.list === 'nice' ? 'nice' : 'must';
@@ -727,9 +764,12 @@ async function planMust(request, env, ev) {
   if (blocked.results.length) return json({ error: 'That song is on the Do Not Play list. Remove it there first.' }, 409);
   const rule = item.in_library ? ruleFor(rules.results, r.vs) : null;
   if (rule) return json({ error: `That song is blocked by the Do Not Play rule “${ruleLabel(rule)}”. Remove the rule first.` }, 409);
-  await db.prepare(`INSERT INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list) VALUES (?, ?, ?, ?, ?, ?, 'couple', ?, ?)
+  await db.batch([
+    db.prepare(`INSERT INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list) VALUES (?, ?, ?, ?, ?, ?, 'couple', ?, ?)
                     ON CONFLICT(event_id, item_key) DO UPDATE SET note = excluded.note, list = excluded.list`)
-    .bind(ev.id, item.key, item.title, item.artist, item.in_library, note, Date.now(), list).run();
+      .bind(ev.id, item.key, item.title, item.artist, item.in_library, note, Date.now(), list),
+    bumpRev(db, ev.id),
+  ]);
   return planGet(env, ev);
 }
 async function planDnp(request, env, ev) {
@@ -744,7 +784,7 @@ async function planDnp(request, env, ev) {
   const db = env.DB;
   if (b.remove) {
     // Couples can only remove what they added; the DJ's own blocks stay.
-    await db.prepare(`DELETE FROM do_not_play WHERE event_id = ? AND song_key = ? AND source = 'couple'`).bind(ev.id, key).run();
+    await db.batch([db.prepare(`DELETE FROM do_not_play WHERE event_id = ? AND song_key = ? AND source = 'couple'`).bind(ev.id, key), bumpRev(db, ev.id)]);
   } else {
     const song = await findSong(db, await getMeta(db), key);
     if (!song) return json({ error: 'Song not found in the library' }, 404);
@@ -760,7 +800,7 @@ async function planDnp(request, env, ev) {
   return planGet(env, ev);
 }
 async function savePlan(env, ev, plan) {
-  const r = await env.DB.prepare('UPDATE events SET plan_notes = ?, updated_at = ? WHERE id = ? RETURNING *')
+  const r = await env.DB.prepare('UPDATE events SET plan_notes = ?, updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING *')
     .bind(JSON.stringify({ v: 2, moments: plan.moments, other: plan.other }), Date.now(), ev.id).first();
   return planGet(env, r);
 }
@@ -795,7 +835,7 @@ async function planMoment(request, env, ev) {
 async function planSettings(request, env, ev) {
   const b = await readJSON(request);
   if (!b || !GUEST_REQUESTS[b.guest_requests]) return json({ error: 'Pick one of the options' }, 400);
-  const r = await env.DB.prepare(`UPDATE events SET guest_requests = ?, guest_requests_by = 'couple', updated_at = ? WHERE id = ? RETURNING *`).bind(b.guest_requests, Date.now(), ev.id).first();
+  const r = await env.DB.prepare(`UPDATE events SET guest_requests = ?, guest_requests_by = 'couple', updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING *`).bind(b.guest_requests, Date.now(), ev.id).first();
   await purgeEvent(request.url, ev.slug);
   return planGet(env, r);
 }
@@ -804,7 +844,7 @@ async function djPlan(request, env, ev) {
     const b = await readJSON(request);
     const k = b && String(b.itemKey || '');
     if (!b || !b.remove || !ITEM_RE.test(k)) return json({ error: 'Bad item' }, 400);
-    await env.DB.prepare('DELETE FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, k).run();
+    await env.DB.batch([env.DB.prepare('DELETE FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, k), bumpRev(env.DB, ev.id)]);
   }
   return json(await planData(env, ev));
 }
@@ -964,6 +1004,7 @@ async function libraryRegroup(env) {
     lib = await switchLibrary(db, table, meta.library_source || 'upload');
   }
   const moved = await regroupEventData(db);
+  await bumpAllRevs(db).run();
   return json({ ok: true, converted: !!lib, library: lib || await libraryStatus(env), moved });
 }
 async function versionsFor(env, gkey) {
@@ -984,6 +1025,7 @@ async function libraryCommit(request, env) {
   await db.prepare('DROP TABLE IF EXISTS songs').run(); // v1 legacy table
   const moved = await regroupEventData(db);
   const rules = await refreshRuleKeys(env, request.url);
+  await bumpAllRevs(db).run(); // track info, grouped keys and rule matches may all have changed
   return json({ ok: true, ...lib, source, moved, rules });
 }
 
@@ -1079,7 +1121,13 @@ export default {
           if (!ev) return json({ error: 'Event not found' }, 404);
           const sub = mm[2] || '';
           if (sub === '' && m === 'PATCH') return updateEvent(request, env, ev);
-          if (sub === '/requests' && m === 'GET') return json(await djRequests(env, ev));
+          if (sub === '/requests' && m === 'GET') {
+            // DJ booth poll: ?rev=<last seen>. The event row was just read (one cheap query), so an
+            // unchanged event costs no further reads.
+            const since = sinceRev(request.url);
+            if (since !== null && Number(ev.rev || 0) === since) return unchanged(since);
+            return json(await djRequests(env, ev));
+          }
           if (sub === '/action' && m === 'POST') return djAction(request, env, ev);
           if (sub === '/dnp' && m === 'GET') return dnpList(env, ev);
           if (sub === '/dnp' && m === 'POST') return dnpChange(request, env, ev);

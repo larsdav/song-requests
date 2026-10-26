@@ -1,6 +1,6 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v5
+-- Song Requests schema (Cloudflare D1 / SQLite) — v6
 -- Fresh install: run this file. Upgrading: run the migrations/ files after the version you have
--- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4).
+-- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4, 0006_lighter_polling from v5).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
 CREATE TABLE IF NOT EXISTS events (
@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS events (
   must_limit INTEGER NOT NULL DEFAULT 25, -- couple's Must Play limit (0 = unlimited)
   guest_requests TEXT NOT NULL DEFAULT 'free',  -- couple's choice: free | discretion | off (DJ can override)
   guest_requests_by TEXT NOT NULL DEFAULT '',   -- '' | couple | dj (who set it last)
-  rules_rev INTEGER NOT NULL DEFAULT 0          -- bumps when artist/genre Do Not Play rules change
+  rules_rev INTEGER NOT NULL DEFAULT 0,         -- bumps when artist/genre Do Not Play rules change
+  rev INTEGER NOT NULL DEFAULT 0                -- change counter: +1 on every write guests/DJ/screen see (cheap polling)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 

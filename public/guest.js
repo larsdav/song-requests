@@ -310,6 +310,6 @@ import { libSongs, checkGuestName } from '/lib/songs.js';
   gate(false); // name page right away when this phone has no name yet
   loadLibrary();
   loadEvent();
-  setInterval(() => { if (!document.hidden) loadEvent(); }, 8000);
+  setInterval(() => { if (!document.hidden) loadEvent(); }, 15000); // served from the 4 s edge cache
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadEvent(); });
 })();

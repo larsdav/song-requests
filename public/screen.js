@@ -7,6 +7,8 @@
   const guestUrl = `${location.origin}/e/${slug}`;
   let skew = 0;
   let ev = null;
+  let rev = null; // events.rev of the payload on screen; sent as ?rev= so an unchanged event costs a tiny reply
+  const POLL_MS = 10000;
 
   const qr = qrcode(0, 'M'); qr.addData(guestUrl); qr.make();
   $('qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
@@ -27,10 +29,21 @@
 
   async function load() {
     try {
-      const r = await fetch('/api/e/' + slug, { cache: 'no-store' });
-      if (r.status === 404) { $('closed').hidden = false; $('closed').textContent = 'Event not found. Check the link in the DJ Booth.'; return; }
+      const r = await fetch('/api/e/' + slug + (rev !== null ? '?rev=' + rev : ''), { cache: 'no-store' });
+      if (r.status === 404) { rev = null; $('closed').hidden = false; $('closed').textContent = 'Event not found. Check the link in the DJ Booth.'; return; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       if (d.now) skew = d.now - Date.now();
+      if (d.unchanged && ev) {
+        // Nothing changed since the last full payload: keep the board, refresh only the time-based bits.
+        const st = stateText();
+        $('state').hidden = !st; $('state').textContent = st;
+        $('dot').className = 'dot';
+        clock();
+        return;
+      }
+      if (!d.event) throw new Error('bad payload');
+      rev = typeof d.rev === 'number' ? d.rev : null; // older Workers send no rev: keep polling without it
       ev = d.event;
       const shown = ev.display_name || ev.name;
       document.title = `Up Next · ${shown}`;
@@ -80,6 +93,6 @@
   if (!document.documentElement.requestFullscreen) fs.hidden = true;
 
   load();
-  setInterval(load, 5000);
+  setInterval(() => { if (!document.hidden) load(); }, POLL_MS);
   setInterval(clock, 15000);
 })();

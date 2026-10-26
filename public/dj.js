@@ -51,6 +51,9 @@ let editingId = null;
 let eventsLoaded = false;
 let parsed = null;
 const seen = new Map(); // eventId -> Set of request keys already seen
+// events.rev of the queue data currently in `data` (and dnpItems / plan). Sent as ?rev= so an unchanged
+// event costs a tiny reply. Tied to one event id so switching events always fetches in full.
+let shown = { id: null, rev: null };
 
 // ---------- prefs: theme + alerts ----------
 const prefs = { theme: localStorage.getItem('sr_dj_theme') || 'dark', sound: localStorage.getItem('sr_dj_sound') !== 'off' };
@@ -159,7 +162,7 @@ function renderEventSel() {
     $('runLink').href = `/dj/run?event=${ev.id}`;
   }
 }
-$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; render(); refresh(); };
+$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; shown = { id: null, rev: null }; render(); refresh(); };
 const planUrl = (ev) => (ev && ev.plan_token ? `${location.origin}/p/${ev.plan_token}` : '');
 function windowText(ev) {
   if (!ev || ev.status !== 'active') return '';
@@ -282,10 +285,35 @@ async function refresh() {
     if (!eventsLoaded) { await loadEvents(); return refresh(); }
     if (!ev) { render(); $('status').textContent = 'No events yet'; return; }
     const id = ev.id;
+    const known = shown.id === id && shown.rev !== null ? shown.rev : null;
+    if (known !== null) {
+      // Cheap check first. Every write the booth shows (requests, votes, Do Not Play, rules, couple lists,
+      // event settings) bumps events.rev, so "unchanged" means queue, Do Not Play and plan are all current.
+      const chk = await api(`/api/dj/events/${id}/requests?rev=${known}`);
+      if (id !== eventId) return;
+      if (chk.unchanged) {
+        if (!plan || plan.eventId !== id) { const pl = await api(`/api/dj/events/${id}/plan`); if (id !== eventId) return; plan = { eventId: id, ...pl }; renderMust(); }
+        liveStatus(ev); render(); // refresh "requested 2m ago" and the status line; no new requests, so no alert
+        return;
+      }
+      // Changed: chk is the full queue payload; fetch the rest below without a second queue read.
+      return applyFull(ev, id, chk);
+    }
+    return applyFull(ev, id, await api(`/api/dj/events/${id}/requests`));
+  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } }
+}
+function liveStatus(ev) {
+  $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${windowText(ev)}${grText(ev)}`;
+  $('live').className = 'live';
+}
+async function applyFull(ev, id, reqs) {
+  try {
+    if (id !== eventId) return;
     const wantPlan = tab === 'must' || !plan || plan.eventId !== id;
-    const [reqs, dnp, pl] = await Promise.all([api(`/api/dj/events/${id}/requests`), api(`/api/dj/events/${id}/dnp`), wantPlan ? api(`/api/dj/events/${id}/plan`) : null]);
+    const [dnp, pl] = await Promise.all([api(`/api/dj/events/${id}/dnp`), wantPlan ? api(`/api/dj/events/${id}/plan`) : null]);
     if (id !== eventId) return;
     data = reqs; dnpItems = dnp.items; dnpRules = dnp.rules || [];
+    shown = { id, rev: typeof reqs.rev === 'number' ? reqs.rev : null }; // older Workers send no rev: always full
     if (dnp.rules_rev !== rulesRev) loadRuleKeys(id, dnp.rules_rev);
     if (pl) { plan = { eventId: id, ...pl }; renderMust(); }
     Object.assign(ev, reqs.event);
@@ -294,8 +322,7 @@ async function refresh() {
     const prev = seen.get(id);
     if (prev) { let fresh = 0; for (const k of keys) if (!prev.has(k)) fresh++; if (fresh) { chime(); toast(`🎵 ${fresh} new request${fresh > 1 ? 's' : ''}`); } }
     seen.set(id, keys);
-    $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${windowText(ev)}${grText(ev)}`;
-    $('live').className = 'live';
+    liveStatus(ev);
     render(); renderDnp();
   } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } }
 }
