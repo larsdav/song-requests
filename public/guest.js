@@ -270,11 +270,18 @@ import { libSongs, checkGuestName } from '/lib/songs.js';
     return true;
   }
 
-  async function vote(key, note, btn) {
+  // retried = this is the one automatic retry after a busy-WiFi (per-IP) 429.
+  async function vote(key, note, btn, retried) {
     if (btn) btn.disabled = true;
     try {
       const r = await fetch(`/api/e/${slug}/vote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, device, note: note || '', name: guestName }) });
       const data = await r.json();
+      if (r.status === 429 && data.limit === 'ip' && !retried) {
+        // Busy venue WiFi: try once more by itself after ~10 s (8-12 s so phones don't retry in lockstep).
+        toast(`${data.error} We'll retry for you.`, true);
+        setTimeout(() => vote(key, note, null, true), 8000 + Math.random() * 4000);
+        return;
+      }
       if (r.ok) {
         markVoted(key);
         if (!maybeTip(data.song.title)) toast(data.created ? `🎉 Requested “${data.song.title}”` : `▲ Upvoted “${data.song.title}”`);

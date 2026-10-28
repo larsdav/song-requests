@@ -19,8 +19,17 @@ const LEGACY_NOTES = { first_dance: 'first_dance', entrance: 'couple_entrance', 
 const MOMENT_IDS = new Set(MOMENTS.map((m) => m.id));
 const MOMENT_NOTE_MAX = 400;
 const RULES_MAX = 50;
+// Spam limits. A whole venue usually shares one WiFi address, so the IP limit is counted per event and set
+// high; the per-device limit does the real work. The song guard stops one address piling votes on one song.
 const RATE_DEVICE_PER_MIN = 8;
-const RATE_IP_PER_MIN = 40;
+const RATE_IP_PER_MIN = 150;
+const RATE_IP_SONG_MAX = 30;
+const RATE_IP_SONG_WINDOW_MS = 10 * 60_000;
+const RATE_MESSAGES = {
+  device: 'Whoa, slow down! Try again in a minute.',
+  ip: 'Lots of requests right now, try again in a few seconds.',
+  song: 'That song already has lots of votes from here. Try another one!',
+};
 const NOTE_MAX = 120;
 const GUEST_CACHE_SECONDS = 4;
 const TZ = 'America/Chicago';
@@ -360,12 +369,14 @@ async function vote(request, env, slug) {
   const since = now - 60_000;
   const t = libTable(meta);
   if (!t) return json({ error: 'The song library is empty.' }, 404);
-  const [song, [dnpR, mineR, reqR, rateD, rateI, rulesR]] = await Promise.all([findSong(db, meta, key), db.batch([
+  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR]] = await Promise.all([findSong(db, meta, key), db.batch([
     db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     db.prepare('SELECT 1 FROM votes WHERE event_id = ? AND song_key = ? AND device = ?').bind(ev.id, key, device),
     db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE device = ? AND created_at > ?').bind(device, since),
-    db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ?').bind(ip, since),
+    // Both use idx_votes_ip_time (ip, created_at); event_id / song_key filter the few rows in range.
+    db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ?').bind(ip, since, ev.id),
+    db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ? AND song_key = ?').bind(ip, now - RATE_IP_SONG_WINDOW_MS, ev.id, key),
     db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
   ])]);
   if (!song) return json({ error: 'Song not found in the library' }, 404);
@@ -376,9 +387,12 @@ async function vote(request, env, slug) {
     const msg = { playing: "That one's playing right now! 🎶", played: 'The DJ already played this one!' }[req.status] || 'The DJ passed on this one — try another song.';
     return json({ error: msg, status: req.status }, 409);
   }
-  if (rateD.results[0].n >= RATE_DEVICE_PER_MIN || (ip && rateI.results[0].n >= RATE_IP_PER_MIN)) {
-    return json({ error: 'Whoa, slow down! Try again in a minute.' }, 429);
-  }
+  // limit: 'device' (this phone, wait a minute), 'ip' (busy venue WiFi, the phone retries once by itself
+  // after ~10 s) or 'song' (vote stuffing from one address). Older cached guest JS just shows `error`.
+  const limited = rateD.results[0].n >= RATE_DEVICE_PER_MIN ? 'device'
+    : ip && rateI.results[0].n >= RATE_IP_PER_MIN ? 'ip'
+    : ip && rateS.results[0].n >= RATE_IP_SONG_MAX ? 'song' : '';
+  if (limited) return json({ error: RATE_MESSAGES[limited], limit: limited, retryAfter: limited === 'ip' ? 10 : 60 }, 429, { 'retry-after': limited === 'ip' ? '10' : '60' });
 
   const res = await db.batch([
     db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)

@@ -28,7 +28,7 @@ Runs entirely on Cloudflare's **free tier**: one Worker (pages + API) and one D1
 - **Installable DJ app:** `dj.webmanifest`, PNG icons, iOS meta tags and a service worker (`dj-sw.js`, scope `/dj`) that caches only the app shell, network-first. It never touches `/api`, so the queue is always live. Offline, the shell opens and shows "Connection lost, retrying…".
 - **Guest-facing event text:** optional *names guests see* (falls back to the event name), a welcome line (max 140 chars) and a hashtag (`#` added automatically; letters, numbers and `_`, max 40). They show on the guest header (tap the hashtag to copy it), the big screen, the 4-up and 5×7 cards (hashtag on the date line, welcome only on 5×7). Stickers show the names only. Everything is inserted as text (`textContent` / escaped HTML), never as markup.
 - **Must Play limit:** per event, default 25, `0` = no limit, max 150. The couple page shows "X of 25", disables ⭐ and the free-text form when full, and the server refuses new items with HTTP 409. Free-text songs count. Editing the note on a song already on the list always works.
-- **Spam limits:** 8 requests per device per minute and 40 per IP per minute. Requests can be paused per event.
+- **Spam limits:** 8 requests per device per minute, and 150 per IP address per minute **per event** (a venue's guests usually share one WiFi address, so this is set high and another event on the same address isn't affected). A vote-stuffing guard allows at most 30 votes from one address on the same song in 10 minutes. Each 429 carries `limit` (`device` / `ip` / `song`) and its own message: "Whoa, slow down!" for a device, "Lots of requests right now, try again in a few seconds" for the busy-WiFi case, where the guest page retries once by itself after about 10 s. Requests can be paused per event. Code: `RATE_*` constants and `vote()` in `src/worker.js`; tests in `test/ratelimit.test.mjs`.
 - **DJ auth:** the password lives only in the Worker secret `DJ_PASSWORD`. Login returns an HMAC token derived from it, so changing the secret logs every device out. If the secret isn't set, `/dj` APIs refuse all access (HTTP 503).
 
 - **Guest names (v5):** every request and upvote needs a first name (trimmed, max 30 characters; empty, junk like "asdf", links, numbers-only and slurs are refused by `checkGuestName()` on both the phone and the server, HTTP 400). Names are stored on `votes.name` and only returned by DJ endpoints (queue, CSV "Requested by" / "Upvoted by" columns). The guest payload, big screen, couple page and `/blocked` never include them. Votes stay one per phone.
@@ -105,7 +105,7 @@ migrations/0004_round3.sql       v3 -> v4 upgrade (Round 3)
 migrations/0005_round4.sql       v4 -> v5 upgrade (Round 4)
 migrations/0006_lighter_polling.sql  v5 -> v6 upgrade (events.rev change counter)
 test/                       grouping + Round 4 (names, genre rules, moments) unit tests + DJ-pool fixture, and
-                            rev.test.mjs (change counter; runs the Worker in Miniflare with an in-memory local D1) (npm test)
+                            rev.test.mjs (change counter) and ratelimit.test.mjs (spam limits), both running the Worker in Miniflare with an in-memory local D1 (npm test)
 scripts/build.mjs           inlines public/ into src/assets.gen.js (generated, gitignored)
 scripts/import-songs.mjs    CLI library uploader
 data/sample-songs.txt       SAMPLE library
