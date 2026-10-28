@@ -1,4 +1,7 @@
 // Big-screen "Up Next" board. Public data only (no notes, no DJ controls). Polls the same cached payload as guests.
+// Loaded as a module (screen.html) for the shared adaptive poller.
+import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
+
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -8,7 +11,6 @@
   let skew = 0;
   let ev = null;
   let rev = null; // events.rev of the payload on screen; sent as ?rev= so an unchanged event costs a tiny reply
-  const POLL_MS = 10000;
 
   const qr = qrcode(0, 'M'); qr.addData(guestUrl); qr.make();
   $('qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
@@ -30,7 +32,7 @@
   async function load() {
     try {
       const r = await fetch('/api/e/' + slug + (rev !== null ? '?rev=' + rev : ''), { cache: 'no-store' });
-      if (r.status === 404) { rev = null; $('closed').hidden = false; $('closed').textContent = 'Event not found. Check the link in the DJ Booth.'; return; }
+      if (r.status === 404) { rev = null; $('closed').hidden = false; $('closed').textContent = 'Event not found. Check the link in the DJ Booth.'; return {}; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       if (d.now) skew = d.now - Date.now();
@@ -40,7 +42,7 @@
         $('state').hidden = !st; $('state').textContent = st;
         $('dot').className = 'dot';
         clock();
-        return;
+        return { changed: false };
       }
       if (!d.event) throw new Error('bad payload');
       rev = typeof d.rev === 'number' ? d.rev : null; // older Workers send no rev: keep polling without it
@@ -67,8 +69,9 @@
       const st = stateText();
       $('state').hidden = !st; $('state').textContent = st;
       $('dot').className = 'dot';
-    } catch { $('dot').className = 'dot off'; }
-    clock();
+      clock();
+      return { changed: true };
+    } catch { $('dot').className = 'dot off'; clock(); return { ok: false }; }
   }
 
   // Show only rows that fit completely (no half-cut songs at the bottom of the TV).
@@ -83,7 +86,9 @@
   // Keep the TV awake while this tab is visible.
   let lock = null;
   async function wake() { try { if ('wakeLock' in navigator && !document.hidden) lock = await navigator.wakeLock.request('screen'); } catch {} }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { wake(); load(); } });
+  // 10 s; 20 s after 3 unchanged polls in a row; 30 s after 10 min with no change; any change -> 10 s again.
+  const poller = createPoller({ run: load, interval: screenInterval, jitter: SCREEN_POLL.jitter });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { wake(); poller.poke(); } });
   wake();
 
   const fs = $('fs');
@@ -92,7 +97,6 @@
   fs.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
   if (!document.documentElement.requestFullscreen) fs.hidden = true;
 
-  load();
-  setInterval(() => { if (!document.hidden) load(); }, POLL_MS);
+  poller.start();
   setInterval(clock, 15000);
 })();

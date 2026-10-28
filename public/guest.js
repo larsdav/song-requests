@@ -1,4 +1,5 @@
 import { libSongs, checkGuestName } from '/lib/songs.js';
+import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -230,10 +231,12 @@ import { libSongs, checkGuestName } from '/lib/songs.js';
   }
   function render() { renderNow(); renderResults(); renderMine(); renderRequests(); }
 
+  // Resolves { ok: false } on a network error, 429 or 5xx so the poller backs off (15 -> 30 -> 60 -> 120 s).
   async function loadEvent() {
     try {
       const r = await fetch('/api/e/' + slug);
-      if (r.status === 404) { $('closed').hidden = false; $('closed').textContent = "Hmm, we couldn't find this event. Check the link on your table card."; $('main').hidden = true; return; }
+      if (r.status === 404) { $('closed').hidden = false; $('closed').textContent = "Hmm, we couldn't find this event. Check the link on your table card."; $('main').hidden = true; return {}; }
+      if (!r.ok) return { ok: false };
       const data = await r.json();
       if (data.now) skew = data.now - Date.now();
       playing = data.playing || null;
@@ -245,7 +248,8 @@ import { libSongs, checkGuestName } from '/lib/songs.js';
       reqByKey = new Map(requests.map((x) => [x.key, x]));
       updateHint();
       render();
-    } catch {}
+      return {};
+    } catch { return { ok: false }; }
   }
 
   function openRequestSheet(key) {
@@ -292,7 +296,7 @@ import { libSongs, checkGuestName } from '/lib/songs.js';
         toast(data.error || 'Something went wrong', !data.duplicate);
       }
     } catch { toast('Network hiccup — try again', true); }
-    await loadEvent();
+    await poller.poke(); // immediate refresh after a vote, as before
   }
 
   document.addEventListener('click', (e) => {
@@ -314,9 +318,38 @@ import { libSongs, checkGuestName } from '/lib/songs.js';
   let deb;
   $('q').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(renderResults, 60); });
 
+  // ---------- adaptive polling (public/lib/poll.js) ----------
+  // 15 s for 2 min after any interaction, then 30 s while one of this guest's songs is queued, otherwise
+  // 60 s (+/-20 % jitter); after 20 min untouched it stops and shows "Tap to refresh". Errors back off
+  // 15 -> 30 -> 60 -> 120 s. Hidden tabs don't poll. Polls are served from the 4 s edge cache.
+  const hasQueued = () => { for (const k of voted) if (reqByKey.has(k)) return true; return false; };
+  let tapBar = null;
+  function showTapRefresh(show) {
+    if (show && !tapBar) {
+      tapBar = document.createElement('button');
+      tapBar.type = 'button'; tapBar.className = 'banner window'; tapBar.id = 'tapRefresh';
+      tapBar.style.cssText = 'display:block;width:100%;font:inherit;text-align:center;cursor:pointer;color:inherit;background:var(--bg2);border:1px solid var(--gold)';
+      tapBar.textContent = '💤 Paused to save battery. Tap to refresh';
+      const wrap = document.querySelector('.wrap') || document.body;
+      wrap.insertBefore(tapBar, $('main') || wrap.firstChild);
+    }
+    if (tapBar) tapBar.hidden = !show;
+  }
+  const poller = createPoller({
+    run: loadEvent,
+    interval: (ctx) => guestInterval(ctx, hasQueued()),
+    backoff: GUEST_POLL.backoff, jitter: GUEST_POLL.jitter,
+    onStop: () => showTapRefresh(true),
+    onResume: () => showTapRefresh(false),
+  });
+  // Any tap, key or search typing counts as activity (and wakes a stopped page).
+  const touch = () => poller.touch();
+  document.addEventListener('pointerdown', touch, { passive: true, capture: true });
+  document.addEventListener('keydown', touch, { capture: true });
+  $('q').addEventListener('input', touch);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poller.poke(); });
+
   gate(false); // name page right away when this phone has no name yet
   loadLibrary();
-  loadEvent();
-  setInterval(() => { if (!document.hidden) loadEvent(); }, 15000); // served from the 4 s edge cache
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadEvent(); });
+  poller.start();
 })();

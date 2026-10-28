@@ -1,4 +1,5 @@
 import { parseSongList, libSongs, MOMENTS, GUEST_REQUESTS } from '/lib/songs.js';
+import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -46,7 +47,8 @@ function verChip(key) {
   const n = libByKey.get(key)?.v || 0;
   return n > 1 ? `<button type="button" class="vers" data-vers="${esc(key)}">${n} versions ▾</button><ul class="verlist" hidden></ul>` : '';
 }
-let timer;
+// DJ booth polling: 5 s for 5 min after any change or tap, then 10 s; hidden tabs don't poll (public/lib/poll.js).
+const poller = createPoller({ run: () => refresh(), interval: djInterval, jitter: DJ_POLL.jitter });
 let editingId = null;
 let eventsLoaded = false;
 let parsed = null;
@@ -79,6 +81,10 @@ function unlockAudio() {
 function updateUnlockChip() { $('unlockChip').hidden = !prefs.sound || (audio && audio.state === 'running'); }
 document.addEventListener('pointerdown', unlockAudio, { capture: true });
 document.addEventListener('keydown', unlockAudio, { capture: true });
+// A tap or key in the booth keeps polling at the fast 5 s rate for the next 5 minutes.
+document.addEventListener('pointerdown', () => poller.touch(), { capture: true, passive: true });
+document.addEventListener('keydown', () => poller.touch(), { capture: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && token && !$('mainView').hidden) poller.poke(); });
 function chime() {
   if (!prefs.sound) return;
   if (audio && audio.state === 'running') {
@@ -116,15 +122,14 @@ async function api(path, opts = {}) {
 
 // ---------- auth ----------
 function showLogin(msg) {
-  clearInterval(timer); token = ''; localStorage.removeItem('sr_dj_token');
+  poller.stop(); token = ''; localStorage.removeItem('sr_dj_token');
   $('mainView').hidden = true; $('loginView').hidden = false; $('loginErr').textContent = msg || '';
 }
 async function showMain() {
   $('loginView').hidden = true; $('mainView').hidden = false;
   try { await loadEvents(); } catch (e) { if (e.message === 'unauthorized') return; }
-  refresh();
+  poller.start(); // first refresh() now, then adaptive
   ensureLibrary().then(() => { render(); renderMust(); }).catch(() => {}); // for version counts
-  clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
   updateUnlockChip();
 }
 $('loginForm').addEventListener('submit', async (e) => {
@@ -283,7 +288,7 @@ async function refresh() {
   const ev = current();
   try {
     if (!eventsLoaded) { await loadEvents(); return refresh(); }
-    if (!ev) { render(); $('status').textContent = 'No events yet'; return; }
+    if (!ev) { render(); $('status').textContent = 'No events yet'; return {}; }
     const id = ev.id;
     const known = shown.id === id && shown.rev !== null ? shown.rev : null;
     if (known !== null) {
@@ -294,13 +299,13 @@ async function refresh() {
       if (chk.unchanged) {
         if (!plan || plan.eventId !== id) { const pl = await api(`/api/dj/events/${id}/plan`); if (id !== eventId) return; plan = { eventId: id, ...pl }; renderMust(); }
         liveStatus(ev); render(); // refresh "requested 2m ago" and the status line; no new requests, so no alert
-        return;
+        return { changed: false };
       }
       // Changed: chk is the full queue payload; fetch the rest below without a second queue read.
       return applyFull(ev, id, chk);
     }
     return applyFull(ev, id, await api(`/api/dj/events/${id}/requests`));
-  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } }
+  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } return { ok: false }; }
 }
 function liveStatus(ev) {
   $('status').textContent = `Live · ${ev.name}${ev.status === 'archived' ? ' (archived)' : ''} · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}${windowText(ev)}${grText(ev)}`;
@@ -324,7 +329,8 @@ async function applyFull(ev, id, reqs) {
     seen.set(id, keys);
     liveStatus(ev);
     render(); renderDnp();
-  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } }
+    return { changed: true };
+  } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } return { ok: false }; }
 }
 
 document.getElementById('tab-list').addEventListener('click', async (e) => {
