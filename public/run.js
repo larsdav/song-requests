@@ -37,7 +37,7 @@ function songTable(rows, empty) {
     const has = m.title || m.note || m.choice;
     return `<tr><td class="n">${i + 1}</td><td class="m">${esc(m.label)}</td><td>${m.choice ? `<b>${esc(CH[m.choice])}</b>${m.title ? '<br>' : ''}` : ''}${song(m)}${!has ? '<span class="empty">—</span>' : ''}${m.note ? `<div class="nt">📝 ${esc(m.note)}</div>` : ''}</td><td class="bk">${esc(bpmKey(m.info))}</td></tr>`;
   }).join('');
-  const artists = d.rules.filter((x) => x.kind === 'artist'), genres = d.rules.filter((x) => x.kind === 'genre');
+  const artists = d.rules.filter((x) => x.kind === 'artist'), genres = d.rules.filter((x) => x.kind === 'genre' || x.kind === 'bucket');
   const chips = (xs, f) => (xs.length ? `<div class="chips">${xs.map((x) => `<span class="chip">${f(x)}</span>`).join('')}</div>` : '<p class="empty">None</p>');
   out.innerHTML = `<div class="page">
     <h1>${esc(ev.display_name || ev.name)}</h1>
@@ -53,7 +53,7 @@ function songTable(rows, empty) {
 
     <h2>Do Not Play</h2>
     <p style="margin:4px 0"><b>Artists</b></p>${chips(artists, (x) => esc(x.label))}
-    <p style="margin:8px 0 4px"><b>Genres</b></p>${chips(genres, (x) => esc(x.label))}
+    <p style="margin:8px 0 4px"><b>Genres</b></p>${chips(genres, (x) => esc(x.label) + (x.kind === 'bucket' ? ' <small>(genre group)</small>' : ''))}
     <p style="margin:8px 0 4px"><b>Songs</b></p>${d.dnp.length ? `<table><tbody>${d.dnp.map((x, i) => `<tr><td class="n">${i + 1}</td><td><b>${esc(x.title)}</b> — ${esc(x.artist)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">None</p>'}
 
     <h2>Guest requests</h2><p class="gr">${esc(GR[d.guest_requests] || GR.free)}</p>

@@ -245,3 +245,68 @@ export const MOMENTS = [
 export const MOMENT_CHOICES = { yes: 'Yes', no: 'No', more: 'Tell me more' };
 // Guest requests setting chosen by the couple (the DJ can override it).
 export const GUEST_REQUESTS = { free: 'Yes, freely', discretion: "Yes, DJ's discretion", off: 'No' };
+
+// ---------- Genre groups (Do Not Play "bucket" rules) ----------
+// DJ-pool genre tags are messy (349 distinct tags in the current library). These 20 groups let a couple
+// or DJ block e.g. all of "Hip-Hop & Rap" at once. Each group lists the raw tags it covers, as they
+// appear in the library; lookups use normGenre(), so case and punctuation don't matter. A tag that is
+// in no group (and not in GENRE_UNBUCKETED) can still be blocked on its own as a specific genre.
+// Built from the distinct tags in the DJ's library; test/buckets.test.mjs keeps it free of duplicates.
+export const GENRE_BUCKETS = [
+  { name: 'Pop', genres: ['Pop', 'Pop (Charts)', 'MAINSTREAM RADIO', 'Top 40', 'General Pop', 'Pop/Rock', 'Pop Vocals', 'Vocal Pop',
+    'Adult Contemporary', 'Power Pop', 'Dance Pop', 'Pop Dance', 'Indie Pop', 'Rhythm Top 40', 'Hot AC Rhythm Top 40', 'Dance Rhythm Top 40',
+    'A Cappella', 'A Capella', 'Instrumental Pop'] },
+  { name: 'Rock', genres: ['Rock', 'General Rock', 'Rock/Pop', 'Soft Rock', 'Classic Rock', 'Clsc. Rock', 'Hard Rock', 'Rock & Roll', 'RocknRoll',
+    'Southern Rock', 'Slow Rock', 'Progressive Rock', 'Arena Rock', 'Rock Guitarists', 'Roots Rock', 'Jam Bands', 'Pop/Hair Metal'] },
+  { name: 'Country', genres: ['Country', 'Country & Folk', 'General Country', 'Traditional Country', 'COUNTRY SLOW', 'Country and Western',
+    'Contemporary Country', 'Bluegrass', '2 Step', 'Two Step', 'Two Step (slow)', 'Two Step (fast)', '2 Step/Fast', '2 Step/Slow', '2 Step/Line',
+    '2 Step/Polka', 'Double Two', 'Tush Push'] },
+  { name: 'Jazz, Swing & Standards', genres: ['Jazz', 'General Jazz', 'Swing', 'Big Band', 'Vocal', 'Bop', 'Vocal Jazz', 'Jazz Vocals', 'Latin Jazz',
+    'Social Smooth Jazz', 'Social Jazz', 'Social Rat Pack', 'Standards', 'Michael Buble', 'Broadway & Vocalists', 'East Coast Swing'] },
+  { name: 'Alternative & Punk', genres: ['Alternative', 'Alternative & Punk', 'Alternative Rock', 'Modern Rock', 'Ambient Alternative', 'General Alternative',
+    'Indie Rock', 'Indie', 'AlternRock', 'Alt. Rock', 'Alt. Rock; AlternRock', 'Adult Alternative', 'AAA Alternative', 'Active Rock Alternative',
+    'Punk', 'Punk Rock', 'Pop-Punk', 'Punk Rock; Drum Solo', 'New Wave', 'Industrial', 'Gothic', 'Noise', 'Avant-Garde'] },
+  { name: 'Dance & Electronic', genres: ['Dance', 'Electronic', 'Electronica/Dance', 'Electronica', 'Electronica & Dance', 'Dance & DJ', 'Dance & Electronic',
+    'Dance & House', 'Disco', 'Club', 'Club Dance', 'Rhythm Club', 'Med Dance', 'General Dance', 'General Electronic', 'Fast/Dance', 'Ultimix',
+    'Techno', 'Euro-Techno', 'House', 'AFRO-HOUSE', 'Trance', "Jungle/Drum'n'bass", 'Breakbeat', 'Booty Bass', 'Booty Bass; Primus', 'Bass',
+    'MOOMBAHTON', 'Twerk', 'mashup', 'Jump Smokers', 'Girl Talk', 'Freestyle', 'Freestyle Duet', 'Exercise', 'Fitness & Workout'] },
+  { name: 'R&B, Soul & Funk', genres: ['R&B', 'R&B/Soul', 'Soul And R&B', 'General R&B', 'Soul', 'RnB', 'R&B/MixTape', 'Urban Contemporary', 'Funk',
+    'Pop Funk', 'Motown', 'Rock Soul'] },
+  { name: 'Hip-Hop & Rap', genres: ['Hip Hop/Rap', 'Hip Hop', 'Rap & Hip-Hop', 'Rap', 'Rap/R&B', 'R&B/Hip Hop', 'PROMO ONLY--Urban Radio', 'Hip Hop Remixes',
+    'Old School Hip Hop', 'AFRICAN HIP-HOP', 'Rap/Club', 'Gangsta', 'East Coast'] },
+  { name: 'Soundtracks & Broadway', genres: ['Soundtrack', 'Soundtracks', 'TV Soundtrack', 'Film Soundtrack', 'Bandas Sonoras', 'Hollywood', 'Theme',
+    'Disney', 'Musical', 'Musicals', 'Musicals/Broadway', 'Cabaret'] },
+  { name: 'Folk, Blues & Singer-Songwriter', genres: ['Singer/Songwriter', 'Contemporary Singer/Songwriter', 'Social Singer/Songwriter', 'Folk', 'General Folk',
+    'Folk-Rock', 'Alternative Folk', 'Pop Folk', 'Acoustic', 'Traditional', 'Blues', 'General Blues', 'Blues/R&B', 'Zydeco'] },
+  { name: 'Latin', genres: ['Latin', 'Latino', 'Latin Music', 'iTunes Latino', 'Latin Pop', 'Pop Latino', 'Latin Urban', 'Urbano latino', 'Reggaeton',
+    'Reggaeton y Hip-Hop', 'Salsa', 'Salsa y Tropical', 'Pop Salsa', 'Tropical', 'Merengue', 'Mambo', 'Afro-Cuban', 'Regional Mexicano', 'Raíces',
+    'Alternativo & Rock Latino', 'Balada', 'Columbian', 'Ballenato', 'Folklore', 'Spain', 'Tango', 'Club; Tango', 'Milonga', 'Brazilian', 'MPB',
+    'Samba', 'Axé', 'Sertanejo', 'carnaval'] },
+  { name: 'Classical & Instrumental', genres: ['Classical', 'General Classical', 'Classical Crossover', 'Opera', 'Opera & Vocal', 'Instrumental',
+    'Social Instrumental Classical', 'Social Instrumental Piano', 'Social Instrumental Acoustic', 'Powerful Exhilarating Piano Mu'] },
+  { name: 'Easy Listening & Lounge', genres: ['Easy Listening', 'General Easy Listening', 'Cocktail', 'Dinner', 'Mood Music', 'Smooth',
+    'Social Acid Lounge', 'Margarita Social', 'New Age', 'General New Age', 'Meditative', 'Ambient', 'Lo Fi'] },
+  { name: 'World & International', genres: ['World', 'International', 'Ethnic', 'Bollywood', 'Telugu', 'Indian Pop', 'Indian Classical', 'Arabic',
+    'Jewish', 'Russian', 'Italian', 'French Pop', 'Chanson', 'Japan', 'Hmong Songs', 'Celtic', 'Contemporary Celtic', 'Polka', 'Polkas/Waltz'] },
+  { name: 'Oldies & Decades', genres: ['Oldies', "60's Rock/Pop", "60's Pop/Rock", "70's", "70's/80's", "80's", "80's Dance", '80/90s', '80s Retro',
+    "90's", 'Rock 1978', '1979', 'Old School', 'British Invasion', 'Beach', 'Beach Music'] },
+  { name: 'Christian & Gospel', genres: ['Christian & Gospel', 'Gospel & Religious', 'Gospel', 'Religious', 'Inspirational', 'Christian',
+    'Contemporary Christian', 'Christian Pop', 'Christian Rock'] },
+  { name: 'Kids, Novelty & Party', genres: ["Children's", "Children's Music", 'Childrens Song', 'Comedic Music', 'Comedy', 'Party Dance', 'Party Song',
+    'Fight Songs', 'Sports', 'National Anthem', 'Karaoke', 'Sound Clip'] },
+  { name: 'Reggae & Caribbean', genres: ['Reggae', 'General Reggae', 'Roots Reggae', 'Dancehall', 'Dancehall Reggae', 'Caribbean', 'Soca', 'Ska'] },
+  { name: 'Christmas & Holiday', genres: ['Holiday', 'General Holiday', 'Christmas', 'X-mas'] },
+  { name: 'Metal', genres: ['Metal', 'Heavy Metal', 'Heavy', 'Hard Rock & Metal'] },
+];
+// Tags deliberately left out of every group: moods, tempos and dance styles that cut across genres,
+// catch-alls, and junk. They can still be blocked one by one under "More specific genres".
+export const GENRE_UNBUCKETED = ['Slow', 'Med. Slow', 'Medium Slow', 'Ballad', 'Power Ballad', 'Upbeat Ballad', 'Anniversary/Ballad', 'Love Songs',
+  'Ballroom', 'Cha Cha', 'Cha Cha (slow)', 'Cha Cha (Fast)', 'Waltz', 'One Step', 'West Coast Swing', 'Events', 'Wedding', 'Wedding Music',
+  'Trisha Wedding', 'GOODBYE SONG', 'Vacation', 'Cover', 'Spoken Word', 'Podcast', 'Other', 'Miscellaneous', 'Misc', 'Unclassifiable',
+  'General Unclassifiable', 'Various', 'Music', 'default', 'yes', 'OK', 'Social 89.3 Current', '˙·٠•●Ali Media Center●•٠·˙', 'ÿþB'];
+const BUCKET_BY_GENRE = new Map();
+for (const b of GENRE_BUCKETS) for (const g of b.genres) { const k = normGenre(g); if (k && !BUCKET_BY_GENRE.has(k)) BUCKET_BY_GENRE.set(k, b.name); }
+// Rule value for a group ("hip hop and rap"), and the group a raw tag belongs to ('' if none).
+export const bucketValue = (name) => normGenre(name);
+export const bucketOf = (genre) => BUCKET_BY_GENRE.get(normGenre(genre)) || '';
+export const bucketByValue = (value) => GENRE_BUCKETS.find((b) => bucketValue(b.name) === value) || null;

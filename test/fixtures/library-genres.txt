@@ -1,0 +1,349 @@
+# Distinct genre tags in the DJ library (names only, one per line), used by test/buckets.test.mjs
+1979
+2 Step
+2 Step/Fast
+2 Step/Line
+2 Step/Polka
+2 Step/Slow
+60's Pop/Rock
+60's Rock/Pop
+70's
+70's/80's
+80's
+80's Dance
+80/90s
+80s Retro
+90's
+A Capella
+A Cappella
+AAA Alternative
+AFRICAN HIP-HOP
+AFRO-HOUSE
+Acoustic
+Active Rock Alternative
+Adult Alternative
+Adult Contemporary
+Afro-Cuban
+Alt. Rock
+Alt. Rock; AlternRock
+AlternRock
+Alternative
+Alternative & Punk
+Alternative Folk
+Alternative Rock
+Alternativo & Rock Latino
+Ambient
+Ambient Alternative
+Anniversary/Ballad
+Arabic
+Arena Rock
+Avant-Garde
+Axé
+Balada
+Ballad
+Ballenato
+Ballroom
+Bandas Sonoras
+Bass
+Beach
+Beach Music
+Big Band
+Bluegrass
+Blues
+Blues/R&B
+Bollywood
+Booty Bass
+Booty Bass; Primus
+Bop
+Brazilian
+Breakbeat
+British Invasion
+Broadway & Vocalists
+COUNTRY SLOW
+Cabaret
+Caribbean
+Celtic
+Cha Cha
+Cha Cha (Fast)
+Cha Cha (slow)
+Chanson
+Children's
+Children's Music
+Childrens Song
+Christian
+Christian & Gospel
+Christian Pop
+Christian Rock
+Christmas
+Classic Rock
+Classical
+Classical Crossover
+Clsc. Rock
+Club
+Club Dance
+Club; Tango
+Cocktail
+Columbian
+Comedic Music
+Comedy
+Contemporary Celtic
+Contemporary Christian
+Contemporary Country
+Contemporary Singer/Songwriter
+Country
+Country & Folk
+Country and Western
+Cover
+Dance
+Dance & DJ
+Dance & Electronic
+Dance & House
+Dance Pop
+Dance Rhythm Top 40
+Dancehall
+Dancehall Reggae
+Dinner
+Disco
+Disney
+Double Two
+East Coast
+East Coast Swing
+Easy Listening
+Electronic
+Electronica
+Electronica & Dance
+Electronica/Dance
+Ethnic
+Euro-Techno
+Events
+Exercise
+Fast/Dance
+Fight Songs
+Film Soundtrack
+Fitness & Workout
+Folk
+Folk-Rock
+Folklore
+Freestyle
+Freestyle Duet
+French Pop
+Funk
+GOODBYE SONG
+Gangsta
+General Alternative
+General Blues
+General Classical
+General Country
+General Dance
+General Easy Listening
+General Electronic
+General Folk
+General Holiday
+General Jazz
+General New Age
+General Pop
+General R&B
+General Reggae
+General Rock
+General Unclassifiable
+Girl Talk
+Gospel
+Gospel & Religious
+Gothic
+Hard Rock
+Hard Rock & Metal
+Heavy
+Heavy Metal
+Hip Hop
+Hip Hop Remixes
+Hip Hop/Rap
+Hmong Songs
+Holiday
+Hollywood
+Hot AC Rhythm Top 40
+House
+Indian Classical
+Indian Pop
+Indie
+Indie Pop
+Indie Rock
+Industrial
+Inspirational
+Instrumental
+Instrumental Pop
+International
+Italian
+Jam Bands
+Japan
+Jazz
+Jazz Vocals
+Jewish
+Jump Smokers
+Jungle/Drum'n'bass
+Karaoke
+Latin
+Latin Jazz
+Latin Music
+Latin Pop
+Latin Urban
+Latino
+Lo Fi
+Love Songs
+MAINSTREAM RADIO
+MOOMBAHTON
+MPB
+Mambo
+Margarita Social
+Med Dance
+Med. Slow
+Meditative
+Medium Slow
+Merengue
+Metal
+Michael Buble
+Milonga
+Misc
+Miscellaneous
+Modern Rock
+Mood Music
+Motown
+Music
+Musical
+Musicals
+Musicals/Broadway
+National Anthem
+New Age
+New Wave
+Noise
+OK
+Old School
+Old School Hip Hop
+Oldies
+One Step
+Opera
+Opera & Vocal
+Other
+PROMO ONLY--Urban Radio
+Party Dance
+Party Song
+Podcast
+Polka
+Polkas/Waltz
+Pop
+Pop (Charts)
+Pop Dance
+Pop Folk
+Pop Funk
+Pop Latino
+Pop Salsa
+Pop Vocals
+Pop-Punk
+Pop/Hair Metal
+Pop/Rock
+Power Ballad
+Power Pop
+Powerful Exhilarating Piano Mu
+Progressive Rock
+Punk
+Punk Rock
+Punk Rock; Drum Solo
+R&B
+R&B/Hip Hop
+R&B/MixTape
+R&B/Soul
+Rap
+Rap & Hip-Hop
+Rap/Club
+Rap/R&B
+Raíces
+Reggae
+Reggaeton
+Reggaeton y Hip-Hop
+Regional Mexicano
+Religious
+Rhythm Club
+Rhythm Top 40
+RnB
+Rock
+Rock & Roll
+Rock 1978
+Rock Guitarists
+Rock Soul
+Rock/Pop
+RocknRoll
+Roots Reggae
+Roots Rock
+Russian
+Salsa
+Salsa y Tropical
+Samba
+Sertanejo
+Singer/Songwriter
+Ska
+Slow
+Slow Rock
+Smooth
+Soca
+Social 89.3 Current
+Social Acid Lounge
+Social Instrumental Acoustic
+Social Instrumental Classical
+Social Instrumental Piano
+Social Jazz
+Social Rat Pack
+Social Singer/Songwriter
+Social Smooth Jazz
+Soft Rock
+Soul
+Soul And R&B
+Sound Clip
+Soundtrack
+Soundtracks
+Southern Rock
+Spain
+Spoken Word
+Sports
+Standards
+Swing
+TV Soundtrack
+Tango
+Techno
+Telugu
+Theme
+Top 40
+Traditional
+Traditional Country
+Trance
+Trisha Wedding
+Tropical
+Tush Push
+Twerk
+Two Step
+Two Step (fast)
+Two Step (slow)
+Ultimix
+Unclassifiable
+Upbeat Ballad
+Urban Contemporary
+Urbano latino
+Vacation
+Various
+Vocal
+Vocal Jazz
+Vocal Pop
+Waltz
+Wedding
+Wedding Music
+West Coast Swing
+World
+X-mas
+Zydeco
+_
+carnaval
+default
+iTunes Latino
+mashup
+yes
+~
+ÿþB
+˙·٠•●Ali Media Center●•٠·˙

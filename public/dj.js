@@ -14,7 +14,15 @@ let data = { requests: [] };
 let dnpItems = [];
 let dnpRules = [], rulesRev = -1, ruleByKey = new Map(); // artist / genre rules; song key -> blocking rule
 let genresLoaded = false;
-const ruleText = (r) => `${r.kind === 'artist' ? 'Artist' : 'Genre'}: ${r.label}`;
+const ruleText = (r) => `${{ artist: 'Artist', bucket: 'Genre group' }[r.kind] || 'Genre'}: ${r.label}`;
+const genreOptions = ({ genres = [], buckets = [] }) => {
+  const specific = genres.filter((g) => g.n >= 3 && /[a-z0-9]/i.test(g.genre));
+  return (buckets.length ? `<optgroup label="Genre groups">${buckets.map((b) => `<option value="bucket:${esc(b.bucket)}">${esc(b.bucket)} (${b.n.toLocaleString()})</option>`).join('')}</optgroup>` : '')
+    + (specific.length ? `<optgroup label="More specific genres">${specific.map((g) => `<option value="genre:${esc(g.genre)}">${esc(g.genre)} (${g.n.toLocaleString()})</option>`).join('')}</optgroup>` : '');
+};
+// "bucket:Hip-Hop & Rap" -> { rule: 'bucket', value: 'Hip-Hop & Rap' }
+const genrePick = (v) => { const i = v.indexOf(':'); return { rule: v.slice(0, i) === 'bucket' ? 'bucket' : 'genre', value: v.slice(i + 1) }; };
+
 // "Requested by Sarah +4": first requester, then upvoters (tap to list). Names are DJ-only.
 function byLine(r) {
   if (!r.by && !(r.voters || []).some(Boolean)) return '';
@@ -400,8 +408,8 @@ async function loadRuleKeys(id, rev) {
 async function loadGenres() {
   if (genresLoaded) return; genresLoaded = true;
   try {
-    const { genres } = await api('/api/dj/genres');
-    $('djGenre').innerHTML = `<option value="">${genres.length ? 'Genre…' : 'No genre tags in the library'}</option>` + genres.filter((g) => g.n >= 3).map((g) => `<option value="${esc(g.genre)}">${esc(g.genre)} (${g.n.toLocaleString()})</option>`).join('');
+    const j = await api('/api/dj/genres');
+    $('djGenre').innerHTML = `<option value="">${j.genres.length ? 'Genre or genre group…' : 'No genre tags in the library'}</option>` + genreOptions(j);
   } catch { genresLoaded = false; }
 }
 async function ruleCall(body, ok) {
@@ -416,7 +424,8 @@ $('djArtistForm').addEventListener('submit', async (e) => {
 });
 $('djGenreForm').addEventListener('submit', (e) => {
   e.preventDefault(); const v = $('djGenre').value; if (!v) return;
-  ruleCall({ rule: 'genre', value: v }, `🚫 Blocked genre: ${v}`);
+  const pick = genrePick(v);
+  ruleCall(pick, `🚫 Blocked ${pick.rule === 'bucket' ? 'genre group' : 'genre'}: ${pick.value}`);
 });
 $('ruleList').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-rule]'); if (!b) return;

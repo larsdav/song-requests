@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS must_play (
 -- Do Not Play by artist or genre. Hidden from guest search (keys) and checked again on every request.
 CREATE TABLE IF NOT EXISTS dnp_rules (
   event_id INTEGER NOT NULL,
-  kind TEXT NOT NULL,                     -- artist | genre
+  kind TEXT NOT NULL,                     -- artist | genre | bucket (genre group, GENRE_BUCKETS in public/lib/songs.js)
   value TEXT NOT NULL,                    -- normalized primary artist, or normalized genre words
   label TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT 'dj',      -- dj | couple

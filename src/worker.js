@@ -1,6 +1,6 @@
 // Song Requests — Cloudflare Worker (D1 + inlined static assets), multi-event.
 import { ASSETS } from './assets.gen.js';
-import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, checkGuestName, genreOf, genreMatches, normGenre, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
+import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, checkGuestName, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
@@ -267,15 +267,17 @@ async function findSong(db, meta, gkey) {
   if (!vs.length) return null;
   return { key: gkey, ...pickVersion(vs), versions: vs.length, vs };
 }
-// Do Not Play rule (artist / genre) that blocks any version of a song, or null.
+// Do Not Play rule (artist / genre / genre group) that blocks any version of a song, or null.
 function ruleFor(rules, versions) {
   for (const r of rules) {
     if (r.kind === 'artist' && versions.some((v) => primaryArtist(v.artist) === r.value)) return r;
     if (r.kind === 'genre' && versions.some((v) => genreMatches(r.value, genreOf(v.info)))) return r;
+    if (r.kind === 'bucket' && versions.some((v) => { const b = bucketOf(genreOf(v.info)); return !!b && bucketValue(b) === r.value; })) return r;
   }
   return null;
 }
-const ruleLabel = (r) => `${r.kind === 'artist' ? 'Artist' : 'Genre'}: ${r.label}`;
+const RULE_KIND_LABEL = { artist: 'Artist', genre: 'Genre', bucket: 'Genre group' };
+const ruleLabel = (r) => `${RULE_KIND_LABEL[r.kind] || 'Genre'}: ${r.label}`;
 
 // ---------- guest API ----------
 // One cheap, edge-cached payload per event: event info + do-not-play keys + queue.
@@ -612,14 +614,32 @@ async function libGenres(env, url) {
   await caches.default.put(key, new Response(JSON.stringify(results), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' } }));
   return results;
 }
+// [{bucket, value, n, genres}] — genre groups present in the library. n counts distinct songs (a song whose
+// versions carry two tags of one group counts once), via one SQL pass with a {raw tag: group} JSON map.
+async function libBuckets(env, url) {
+  const genres = await libGenres(env, url);
+  const map = {};
+  for (const g of genres) { const b = bucketOf(g.genre); if (b) map[g.genre] = b; }
+  if (!Object.keys(map).length) return [];
+  const meta = await getMeta(env.DB);
+  const key = new Request(new URL(`/__buckets/${meta.library_version}`, url).toString());
+  const hit = await caches.default.match(key);
+  if (hit) return hit.json();
+  const { results } = await env.DB.prepare(`WITH m(g, b) AS MATERIALIZED (SELECT key, value FROM json_each(?)) SELECT m.b AS bucket, COUNT(DISTINCT gkey) AS n FROM ${libTable(meta)} JOIN m ON m.g = ${GENRE_SQL} WHERE info <> '' GROUP BY m.b ORDER BY n DESC`).bind(JSON.stringify(map)).all();
+  const out = results.map((r) => ({ bucket: r.bucket, value: bucketValue(r.bucket), n: r.n, genres: genres.filter((g) => map[g.genre] === r.bucket).map((g) => g.genre) }));
+  await caches.default.put(key, new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' } }));
+  return out;
+}
+const genresPayload = async (env, url) => { const [genres, buckets] = await Promise.all([libGenres(env, url), libBuckets(env, url)]); return { genres, buckets }; };
 // Group keys a rule covers in the current library.
 async function ruleKeys(env, url, kind, value) {
   const db = env.DB;
   const meta = await getMeta(db);
   const t = libTable(meta);
   if (!t || !libGrouped(meta)) return [];
-  if (kind === 'genre') {
-    const genres = (await libGenres(env, url)).filter((g) => genreMatches(value, g.genre)).map((g) => g.genre);
+  if (kind === 'genre' || kind === 'bucket') {
+    const match = kind === 'genre' ? (g) => genreMatches(value, g) : (g) => { const b = bucketOf(g); return !!b && bucketValue(b) === value; };
+    const genres = (await libGenres(env, url)).filter((g) => match(g.genre)).map((g) => g.genre);
     if (!genres.length) return [];
     return (await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE info <> '' AND ${GENRE_SQL} IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(genres)).all()).results.map((r) => r.gkey);
   }
@@ -630,10 +650,11 @@ async function ruleKeys(env, url, kind, value) {
   if (!arts.length) return [];
   return (await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE artist IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(arts)).all()).results.map((r) => r.gkey);
 }
-// Add or remove an artist / genre rule. Returns an error Response, or null on success.
+// Add or remove an artist / genre / genre-group rule. Returns an error Response, or null on success.
+const RULE_WHAT = { artist: 'That artist', genre: 'That genre', bucket: 'That genre group' };
 async function ruleChange(request, env, ev, b, source) {
   const db = env.DB;
-  const kind = b.rule === 'genre' ? 'genre' : b.rule === 'artist' ? 'artist' : '';
+  const kind = ['genre', 'artist', 'bucket'].includes(b.rule) ? b.rule : '';
   if (!kind) return json({ error: 'Bad rule' }, 400);
   const now = Date.now();
   if (b.remove) {
@@ -643,17 +664,18 @@ async function ruleChange(request, env, ev, b, source) {
       db.prepare('UPDATE events SET rules_rev = ?, rev = rev + 1 WHERE id = ?').bind(now, ev.id),
     ]);
   } else {
-    const label = cleanNote(b.value || '').slice(0, 80);
+    let label = cleanNote(b.value || '').slice(0, 80);
     const value = kind === 'artist' ? primaryArtist(label) : normGenre(label);
     if (!value) return json({ error: kind === 'artist' ? 'Type an artist name' : 'Pick a genre' }, 400);
+    if (kind === 'bucket') { const g = bucketByValue(value); if (!g) return json({ error: 'Pick a genre group' }, 400); label = g.name; }
     const [cnt, have] = await db.batch([
       db.prepare('SELECT COUNT(*) AS n FROM dnp_rules WHERE event_id = ?').bind(ev.id),
       db.prepare('SELECT 1 FROM dnp_rules WHERE event_id = ? AND kind = ? AND value = ?').bind(ev.id, kind, value),
     ]);
-    if (have.results.length) return json({ error: `${kind === 'artist' ? 'That artist' : 'That genre'} is already blocked.` }, 409);
+    if (have.results.length) return json({ error: `${RULE_WHAT[kind]} is already blocked.` }, 409);
     if (cnt.results[0].n >= RULES_MAX) return json({ error: `Up to ${RULES_MAX} artist and genre blocks per event` }, 400);
     const keys = await ruleKeys(env, request.url, kind, value);
-    if (!keys.length) return json({ error: kind === 'artist' ? `No songs by “${label}” in the library.` : `No songs with the genre “${label}” in the library.` }, 404);
+    if (!keys.length) return json({ error: kind === 'artist' ? `No songs by “${label}” in the library.` : `No songs ${kind === 'bucket' ? 'in the genre group' : 'with the genre'} “${label}” in the library.` }, 404);
     if (source === 'couple') {
       const { results } = await db.prepare(`SELECT title, list FROM must_play WHERE event_id = ? AND item_key IN (SELECT value FROM json_each(?)) LIMIT 1`).bind(ev.id, JSON.stringify(keys)).all();
       if (results.length) return json({ error: `“${results[0].title}” is on your ${results[0].list === 'nice' ? 'Nice to Play' : 'Must Play'} list. Remove it there first.` }, 409);
@@ -1099,7 +1121,7 @@ export default {
         const sub = mm[2] || '';
         if (sub === '' && m === 'GET') return planGet(env, ev);
         if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
-        if (sub === '/genres' && m === 'GET') return json({ genres: await libGenres(env, request.url) });
+        if (sub === '/genres' && m === 'GET') return json(await genresPayload(env, request.url));
         if (m === 'POST' && ev.status !== 'active') return json({ error: 'This event is archived, so the lists are read-only.' }, 410);
         if (sub === '/must' && m === 'POST') return planMust(request, env, ev);
         if (sub === '/dnp' && m === 'POST') return planDnp(request, env, ev);
@@ -1127,7 +1149,7 @@ export default {
         if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
         if (p === '/api/dj/library/commit' && m === 'POST') return libraryCommit(request, env);
         if (p === '/api/dj/library/regroup' && m === 'POST') return libraryRegroup(env);
-        if (p === '/api/dj/genres' && m === 'GET') return json({ genres: await libGenres(env, request.url) });
+        if (p === '/api/dj/genres' && m === 'GET') return json(await genresPayload(env, request.url));
         const vm = p.match(/^\/api\/dj\/versions\/([0-9a-z]{1,13})$/);
         if (vm && m === 'GET') return versionsFor(env, vm[1]);
         if ((mm = p.match(/^\/api\/dj\/events\/(\d+)(\/[a-z.-]+)?$/))) {

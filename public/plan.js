@@ -23,7 +23,15 @@ import { libSongs, primaryArtist, MOMENTS } from '/lib/songs.js';
     if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong'), { status: r.status });
     return j;
   }
-  const ruleText = (r) => `${r.kind === 'artist' ? 'Artist' : 'Genre'}: ${r.label}`;
+  const ruleText = (r) => `${{ artist: 'Artist', bucket: 'Genre group' }[r.kind] || 'Genre'}: ${r.label}`;
+  const genreOptions = ({ genres = [], buckets = [] }) => {
+    const specific = genres.filter((g) => g.n >= 3 && /[a-z0-9]/i.test(g.genre));
+    return (buckets.length ? `<optgroup label="Genre groups">${buckets.map((b) => `<option value="bucket:${esc(b.bucket)}">${esc(b.bucket)} (${b.n.toLocaleString()})</option>`).join('')}</optgroup>` : '')
+      + (specific.length ? `<optgroup label="More specific genres">${specific.map((g) => `<option value="genre:${esc(g.genre)}">${esc(g.genre)} (${g.n.toLocaleString()})</option>`).join('')}</optgroup>` : '');
+  };
+  // "bucket:Hip-Hop & Rap" -> { rule: 'bucket', value: 'Hip-Hop & Rap' }
+  const genrePick = (v) => { const i = v.indexOf(':'); return { rule: v.slice(0, i) === 'bucket' ? 'bucket' : 'genre', value: v.slice(i + 1) }; };
+
   async function loadRules() {
     if (!st || st.rules_rev === ruleRev) return;
     ruleRev = st.rules_rev;
@@ -233,15 +241,16 @@ import { libSongs, primaryArtist, MOMENTS } from '/lib/songs.js';
   async function loadGenres() {
     if (genresLoaded) return; genresLoaded = true;
     try {
-      const { genres } = await call('/genres');
-      $('gSel').innerHTML = '<option value="">Choose a genre…</option>' + genres.filter((g) => g.n >= 3).map((g) => `<option value="${esc(g.genre)}">${esc(g.genre)} (${g.n.toLocaleString()})</option>`).join('');
+      const j = await call('/genres'); const { genres } = j;
+      $('gSel').innerHTML = '<option value="">Choose a genre…</option>' + genreOptions(j);
       if (!genres.length) $('genreHint').textContent = "Your DJ's library doesn't have genre tags yet.";
     } catch { genresLoaded = false; $('gSel').innerHTML = '<option value="">Could not load genres</option>'; }
   }
   $('genreForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const v = $('gSel').value; if (!v) { toast('Choose a genre', true); return; }
-    act(() => call('/dnp', { rule: 'genre', value: v }), `🚫 Blocked ${v}`);
+    const pick = genrePick(v);
+    act(() => call('/dnp', pick), `🚫 Blocked ${pick.value}`);
   });
 
   let deb; $('q').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(renderResults, 60); });
