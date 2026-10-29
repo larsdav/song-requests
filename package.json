@@ -16,8 +16,9 @@
   "type": "module",
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "miniflare": "^4.20260730.0",
     "qrcode-generator": "^2.0.4",
-    "wrangler": "^4.86.0"
+    "wrangler": "^4.151.0"
   },
   "private": true
 }
