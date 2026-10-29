@@ -10,7 +10,7 @@
     "import-songs": "node scripts/import-songs.mjs",
     "deploy": "wrangler deploy",
     "bundle": "node scripts/build.mjs && esbuild src/worker.js --bundle --format=esm --outfile=dist/worker.js",
-    "test": "node --test test/"
+    "test": "node --test test/*.test.mjs"
   },
   "license": "MIT",
   "type": "module",

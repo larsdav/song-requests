@@ -21,6 +21,7 @@ import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
   }
   function stateText() {
     if (!ev) return '';
+    if (ev.requests_off) return '';
     if (ev.paused) return '⏸️ Requests paused for a bit';
     const now = Date.now() + skew;
     if (ev.open_ts && now < ev.open_ts) return `⏰ Requests open at ${ev.open_label}`;
@@ -55,6 +56,8 @@ import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
       $('hashtag').textContent = ev.hashtag || ''; $('hashtagBox').hidden = !ev.hashtag;
       const dt = new Date(ev.date + 'T12:00:00');
       $('date').textContent = isNaN(dt) ? '' : dt.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+      // Guest requests turned off: no QR or "scan to request" prompts, the board just shows the music.
+      for (const x of [$('qr'), $('url'), document.querySelector('.scan')]) x.hidden = !!ev.requests_off;
       $('closed').hidden = ev.status === 'active';
       if (ev.status !== 'active') $('closed').textContent = `🌙 That's a wrap for ${shown}. Thanks for dancing!`;
       $('now').hidden = !d.playing;
@@ -62,7 +65,7 @@ import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
       const top = d.requests.slice(0, d.playing ? TOP - 1 : TOP);
       $('list').innerHTML = top.length
         ? top.map((x, i) => `<li><span class="r">${i + 1}</span><div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div><span class="v">▲ ${x.votes}</span></li>`).join('')
-        : '<li class="empty" style="background:none;border:0">No requests yet. Scan the code and be the first! 💃</li>';
+        : `<li class="empty" style="background:none;border:0">${ev.requests_off ? 'The DJ has the music tonight. Enjoy the party! 💃' : 'No requests yet. Scan the code and be the first! 💃'}</li>`;
       fit();
       const played = (d.done || []).filter((x) => x[1] === 'played').slice(0, 6);
       $('played').innerHTML = played.length ? played.map(([, , t, a]) => `<span><b>${esc(t)}</b> · ${esc(a)}</span>`).join('') : '<span>The night is just getting started…</span>';

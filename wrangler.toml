@@ -12,6 +12,12 @@ binding = "DB"
 database_name = "song-requests"
 database_id = "4d6479d4-cf36-4b47-aac2-a1fb4ef1a5fe"
 
+# Slows down DJ password guessing: 10 login attempts per minute per IP (see /api/dj/login in src/worker.js).
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
+
 [observability]
 enabled = true
 

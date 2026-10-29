@@ -537,9 +537,11 @@ async function djAction(request, env, ev) {
   const bump = db.prepare('UPDATE events SET rev = rev + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM requests WHERE event_id = ?1 AND song_key = ?2 AND status = ?3 AND updated_at = ?4)')
     .bind(ev.id, key, status, now);
   if (status === 'playing') {
-    // One "now playing" per event: whatever was playing becomes played, in the same transaction.
+    // One "now playing" per event: whatever was playing becomes played, in the same transaction
+    // (only when the new song really is a request, so a stale or bad key can't end the current song).
     const res = await db.batch([
-      db.prepare(`UPDATE requests SET status = 'played', updated_at = ? WHERE event_id = ? AND status = 'playing' AND song_key <> ?`).bind(now, ev.id, key),
+      db.prepare(`UPDATE requests SET status = 'played', updated_at = ?1 WHERE event_id = ?2 AND status = 'playing' AND song_key <> ?3
+                  AND EXISTS (SELECT 1 FROM requests WHERE event_id = ?2 AND song_key = ?3)`).bind(now, ev.id, key),
       db.prepare(`UPDATE requests SET status = 'playing', updated_at = ? WHERE event_id = ? AND song_key = ?`).bind(now, ev.id, key),
       bump,
     ]);
@@ -1076,7 +1078,9 @@ function serveAsset(name, extraHeaders = {}) {
   const a = ASSETS[name];
   if (!a) return null;
   const cc = name.endsWith('.html') || name.endsWith('sw.js') || name.endsWith('.webmanifest') ? 'no-cache' : name.startsWith('icons/') ? 'public, max-age=86400' : 'public, max-age=300';
-  return new Response(assetBody(name, a), { headers: { 'content-type': a.type, 'cache-control': cc, ...extraHeaders } });
+  // No page here is meant to be framed (stops clickjacking of the DJ booth and planning page).
+  const sec = name.endsWith('.html') ? { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" } : {};
+  return new Response(assetBody(name, a), { headers: { 'content-type': a.type, 'cache-control': cc, 'x-content-type-options': 'nosniff', ...sec, ...extraHeaders } });
 }
 const NO_EVENT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Song Requests</title><link rel="stylesheet" href="/app.css"></head>
 <body><div class="wrap"><header class="hero"><div class="ball">🪩</div><h1>Song Requests</h1><p class="sub">There's no event running right now.<br>If you're at a party, scan the QR code on your table to request songs.</p></header></div></body></html>`;
@@ -1134,6 +1138,10 @@ export default {
       // ----- DJ API -----
       if (p === '/api/dj/login' && m === 'POST') {
         if (!env.DJ_PASSWORD) return json({ error: 'DJ password is not configured on the server.' }, 503);
+        if (env.LOGIN_LIMIT) {
+          const { success } = await env.LOGIN_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') || 'unknown' });
+          if (!success) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
+        }
         const body = (await readJSON(request)) || {};
         const ok = safeEqual(await hmacHex('cmp', String(body.password || '')), await hmacHex('cmp', env.DJ_PASSWORD));
         if (!ok) return json({ error: 'Wrong password' }, 401);
