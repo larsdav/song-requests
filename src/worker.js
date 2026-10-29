@@ -662,12 +662,21 @@ async function ruleKeys(env, url, kind, value) {
     if (!genres.length) return [];
     return (await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE info <> '' AND ${GENRE_SQL} IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(genres)).all()).results.map((r) => r.gkey);
   }
-  // Artist: narrow with LIKE on the longest word, then match the lead act (or, for old rules, primary artist) exactly.
-  const w = value.split(' ').sort((a, b) => b.length - a.length)[0];
+  // Artist: narrow with LIKE on one word, then match the lead act (or, for old rules, primary artist) exactly.
+  // LIKE only folds ASCII case, so vowels become wildcards: "beyonce" -> %b%y%nc% also finds "Beyoncé".
+  const w = artistLike(value);
   if (!w) return [];
-  const arts = (await db.prepare(`SELECT DISTINCT artist FROM ${t} WHERE artist LIKE ?`).bind(`%${w}%`).all()).results.map((r) => r.artist).filter((a) => artistMatches(value, a));
+  const arts = (await db.prepare(`SELECT DISTINCT artist FROM ${t} WHERE artist LIKE ?`).bind(w).all()).results.map((r) => r.artist).filter((a) => artistMatches(value, a));
   if (!arts.length) return [];
   return (await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE artist IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(arts)).all()).results.map((r) => r.gkey);
+}
+// LIKE pattern for a normalized artist name: its word with the most consonants, vowels as wildcards (a word
+// with under two consonants is kept as typed, so the pattern stays narrow). '' for an empty name.
+function artistLike(value) {
+  const cons = (x) => x.replace(/[aeiou]/g, '').length;
+  const w = value.split(' ').filter(Boolean).sort((a, b) => cons(b) - cons(a) || b.length - a.length)[0];
+  if (!w) return '';
+  return cons(w) < 2 ? `%${w}%` : `%${w.replace(/[aeiou]+/g, '%')}%`.replace(/%+/g, '%');
 }
 // Add or remove an artist / genre / genre-group rule. Returns an error Response, or null on success.
 const RULE_WHAT = { artist: 'That artist', genre: 'That genre', bucket: 'That genre group' };
@@ -1043,6 +1052,46 @@ async function regroupEventData(db) {
   if (stmts.length) await db.batch(stmts); // one transaction
   return { requests: R.length, dnp: D.length, must: M.length };
 }
+// Songs the couple typed in ("not in library yet", key 'f' + group key) that the library now has become
+// library items, so they get BPM/key and lose the tag, and a later note edit (sent as title + artist,
+// which resolves to the library key) updates the song instead of adding a second copy. Lists + moments.
+async function promoteTypedSongs(db) {
+  const meta = await getMeta(db);
+  const t = libTable(meta);
+  if (!t || !libGrouped(meta)) return 0;
+  const [musts, evs] = await db.batch([
+    db.prepare('SELECT DISTINCT item_key AS k, title, artist FROM must_play WHERE in_library = 0'),
+    db.prepare(`SELECT id, plan_notes FROM events WHERE plan_notes LIKE '%"in_library":0%'`),
+  ]);
+  const plans = evs.results.map((e) => ({ id: e.id, plan: readPlan(e) }));
+  const want = new Set(musts.results.map((r) => groupKey(r.title, r.artist)));
+  for (const { plan } of plans) for (const m of Object.values(plan.moments)) if (m.title && !m.in_library) want.add(groupKey(m.title, m.artist));
+  if (!want.size) return 0;
+  const have = new Set((await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE gkey IN (SELECT value FROM json_each(?))`).bind(JSON.stringify([...want])).all()).results.map((r) => r.gkey));
+  if (!have.size) return 0;
+  const stmts = [];
+  const M = musts.results.map((r) => [r.k, groupKey(r.title, r.artist)]).filter(([, g]) => have.has(g));
+  if (M.length) {
+    const j = JSON.stringify(M);
+    // Already on a list under its library key: the typed copy is dropped.
+    stmts.push(
+      db.prepare(`INSERT OR IGNORE INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list)
+        SELECT m.event_id, json_extract(j.value, '$[1]'), m.title, m.artist, 1, m.note, m.source, m.created_at, m.list
+        FROM must_play m JOIN json_each(?1) j ON m.item_key = json_extract(j.value, '$[0]')`).bind(j),
+      db.prepare(`DELETE FROM must_play WHERE item_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j));
+  }
+  let n = M.length;
+  for (const { id, plan } of plans) {
+    let changed = false;
+    for (const m of Object.values(plan.moments)) {
+      const g = m.title && !m.in_library ? groupKey(m.title, m.artist) : '';
+      if (g && have.has(g)) { Object.assign(m, { key: g, in_library: 1 }); changed = true; n++; }
+    }
+    if (changed) stmts.push(db.prepare('UPDATE events SET plan_notes = ? WHERE id = ?').bind(JSON.stringify({ v: 2, moments: plan.moments, other: plan.other }), id));
+  }
+  if (stmts.length) await db.batch(stmts);
+  return n;
+}
 // One-time upgrade (and safe re-run): copy a pre-grouping library table into a schema-2 table with
 // group keys, switch to it, and move event data onto group keys. Costs one row write per song.
 async function libraryRegroup(env) {
@@ -1061,6 +1110,7 @@ async function libraryRegroup(env) {
     lib = await switchLibrary(db, table, meta.library_source || 'upload');
   }
   const moved = await regroupEventData(db);
+  moved.typed = await promoteTypedSongs(db);
   await bumpAllRevs(db).run();
   return json({ ok: true, converted: !!lib, library: lib || await libraryStatus(env), moved });
 }
@@ -1081,6 +1131,7 @@ async function libraryCommit(request, env) {
   const lib = await switchLibrary(db, b.uploadId, source);
   await db.prepare('DROP TABLE IF EXISTS songs').run(); // v1 legacy table
   const moved = await regroupEventData(db);
+  moved.typed = await promoteTypedSongs(db);
   const rules = await refreshRuleKeys(env, request.url);
   await bumpAllRevs(db).run(); // track info, grouped keys and rule matches may all have changed
   return json({ ok: true, ...lib, source, moved, rules });

@@ -366,7 +366,10 @@ $('exportBtn').onclick = async () => {
   const ev = current(); if (!ev) return;
   try {
     const r = await fetch(`/api/dj/events/${ev.id}/export.csv`, { headers: { authorization: 'Bearer ' + token } });
+    if (r.status === 401) { showLogin(); return; }
     if (!r.ok) throw new Error('Export failed');
+    const renewed = r.headers.get('x-dj-token');
+    if (renewed) { token = renewed; localStorage.setItem('sr_dj_token', token); }
     const blob = await r.blob();
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `requests-${ev.slug}-${ev.date}.csv`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);

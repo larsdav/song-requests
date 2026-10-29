@@ -28,6 +28,8 @@ function songTable(rows, empty) {
   const r = await fetch(`/api/dj/events/${id}/runsheet`, { headers: { authorization: 'Bearer ' + token } });
   if (r.status === 401) { out.innerHTML = '<p class="err">Your DJ Booth login expired. <a href="/dj">Log in again</a>, then reopen the run sheet.</p>'; return; }
   if (!r.ok) { out.innerHTML = '<p class="err">Could not load this event.</p>'; return; }
+  const renewed = r.headers.get('x-dj-token'); // same 30-day session renewal as the DJ Booth
+  if (renewed) localStorage.setItem('sr_dj_token', renewed);
   const d = await r.json();
   const ev = d.event;
   const date = new Date(ev.date + 'T12:00:00');
