@@ -36,6 +36,14 @@ function grText(ev) {
   return g === 'free' ? '' : g === 'off' ? ` · guest requests OFF${by}` : ` · guest requests at DJ's discretion${by}`;
 }
 let plan = null; // { eventId, must, dnp, notes }
+let today = ''; // server's date (Central), from /api/dj/events
+// Couple's list for a song key on the selected event: 'must' | 'nice' | undefined.
+const listOf = (key) => { if (!plan || plan.eventId !== eventId) return undefined; const m = [...plan.must, ...plan.nice].find((x) => x.key === key); return m && (m.list === 'nice' ? 'nice' : 'must'); };
+const listTag = (key) => ({ must: '<span class="tag must">⭐ Must Play</span>', nice: '<span class="tag nice">🙂 Nice to Play</span>' })[listOf(key)] || '';
+// A list song is played when ticked, or when its request is (or was) playing.
+const playedAt = (m) => m.played_at || (data.requests.find((r) => r.key === m.key && (r.status === 'played' || r.status === 'playing')) || {}).updated_at || 0;
+// The event's day, or the night after (a reception runs past midnight).
+const isEventDay = (ev) => { if (!ev || !today) return false; const y = new Date(Date.parse(today + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10); return ev.date === today || ev.date === y; };
 let library = null; // [{key,title,artist,v,nt,na}] one entry per song (version group)
 let libByKey = new Map();
 // "3 versions" chip: tap to list the files behind a grouped song.
@@ -159,7 +167,7 @@ $('logoutAll').onclick = async () => {
 // ---------- events ----------
 async function loadEvents() {
   const j = await api('/api/dj/events');
-  events = j.events; eventsLoaded = true;
+  events = j.events; eventsLoaded = true; today = j.today || today;
   if (!events.find((e) => e.id === eventId)) eventId = j.defaultId;
   renderEventSel();
   renderEventList();
@@ -230,6 +238,8 @@ $('eventForm').addEventListener('submit', async (e) => {
   if (ed ? (ed.guest_requests || 'free') !== $('evGr').value : $('evGr').value !== 'free') body.guest_requests = $('evGr').value; // only send a change (marks it as set by the DJ)
   const slug = $('evSlug').value.trim().toLowerCase();
   if (slug || editingId) body.slug = slug || undefined;
+  if (today && body.date && body.date < today && (!ed || ed.date !== body.date)
+    && !confirm(`${fmtDate(body.date)} is in the past. Events dated more than 2 days ago close automatically overnight (2 days after your last edit), so guests can't request. Save anyway?`)) return;
   try {
     const j = editingId
       ? await api(`/api/dj/events/${editingId}`, { method: 'PATCH', body: JSON.stringify(body) })
@@ -260,7 +270,12 @@ $('eventList').addEventListener('click', async (e) => {
   }
   const status = b.dataset.ev === 'archive' ? 'archived' : 'active';
   if (status === 'archived' && !confirm(`Archive “${ev.name}”? Guests won't be able to request anymore. You can restore it later.`)) return;
-  try { await api(`/api/dj/events/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }); toast(status === 'archived' ? 'Archived' : 'Restored'); await loadEvents(); refresh(); }
+  try {
+    await api(`/api/dj/events/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+    const old = status === 'active' && today && ev.date < today;
+    toast(status === 'archived' ? 'Archived' : old ? 'Restored. Its date has passed, so it closes again in 2 days unless you change the date.' : 'Restored');
+    await loadEvents(); refresh();
+  }
   catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
 });
 
@@ -274,10 +289,14 @@ function render() {
   $('nMust').textContent = plan && plan.eventId === eventId ? `(${plan.must.length})` : '';
   $('nowPanel').hidden = !(tab === 'queue' && nowRow);
   if (nowRow) $('nowPanel').innerHTML = `<div class="item" style="background:none;border:0;padding:0">
-      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}${trackInfo(nowRow.info)}</div>${verChip(nowRow.key)}
+      <div class="meta"><div class="lbl">▶ Now playing · guests &amp; big screen see this</div><div class="t" style="font-size:22px">${esc(nowRow.title)}${listTag(nowRow.key)}</div><div class="a">${esc(nowRow.artist)} · ${nowRow.votes} vote${nowRow.votes == 1 ? '' : 's'}${trackInfo(nowRow.info)}</div>${verChip(nowRow.key)}
         ${byLine(nowRow)}
         ${nowRow.notes.length ? `<div class="notes">${nowRow.notes.map(noteLine).join('')}</div>` : ''}</div>
       <div class="acts"><button class="btn play" data-a="played" data-key="${esc(nowRow.key)}">✓ Done</button><button class="btn skip" data-a="undo" data-key="${esc(nowRow.key)}">↩ Back to queue</button></div></div>`;
+  const left = plan && plan.eventId === eventId ? plan.must.filter((m) => !playedAt(m)).length : 0;
+  $('mustLeft').hidden = !(tab === 'queue' && ev && ev.status === 'active' && isEventDay(ev) && left);
+  $('mustLeft').textContent = `⭐ ${left} Must Play song${left === 1 ? '' : 's'} not played yet · tap to see them`;
+  $('addReq').hidden = !(tab === 'queue' && ev && ev.status === 'active');
   $('pause').checked = !!(ev && ev.paused);
   $('pause').disabled = !ev || ev.status !== 'active';
   if (tab !== 'queue' && tab !== 'done') return;
@@ -288,7 +307,7 @@ function render() {
     <li class="item">
       <div class="votes">${r.votes}<small>vote${r.votes == 1 ? '' : 's'}</small></div>
       <div class="meta">
-        <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}</div>
+        <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}${listTag(r.key)}</div>
         <div class="a">${esc(r.artist)}${trackInfo(r.info)}</div>${verChip(r.key)}
         ${byLine(r)}<div class="when">requested ${ago(r.created_at)}</div>
         ${r.notes.length ? `<div class="notes">${r.notes.map(noteLine).join('')}</div>` : ''}
@@ -329,7 +348,7 @@ function liveStatus(ev) {
 async function applyFull(ev, id, reqs) {
   try {
     if (id !== eventId) return;
-    const wantPlan = tab === 'must' || !plan || plan.eventId !== id;
+    const wantPlan = tab === 'must' || !plan || plan.eventId !== id || isEventDay(ev); // on the night, keep Must Play ticks current
     const [dnp, pl] = await Promise.all([api(`/api/dj/events/${id}/dnp`), wantPlan ? api(`/api/dj/events/${id}/plan`) : null]);
     if (id !== eventId) return;
     data = reqs; dnpItems = dnp.items; dnpRules = dnp.rules || [];
@@ -357,6 +376,34 @@ document.getElementById('tab-list').addEventListener('click', async (e) => {
   catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
   refresh();
 });
+$('mustLeft').onclick = () => setTab('must');
+
+// ---------- DJ adds a request (a guest asked in person) ----------
+function renderAddResults() {
+  const q = norm($('addQ').value);
+  if (!q || !library) { $('addResults').innerHTML = ''; return; }
+  const terms = q.split(' ');
+  const byKey = new Map(data.requests.map((r) => [r.key, r]));
+  const res = library.filter((s) => terms.every((t) => (s.nt + ' ' + s.na).includes(t))).slice(0, 8);
+  $('addResults').innerHTML = res.length ? res.map((s) => {
+    const r = byKey.get(s.key);
+    const act = !r ? `<button class="btn" data-addreq="${esc(s.key)}">➕ Add</button>`
+      : r.status === 'queue' ? `<button class="btn ghost" data-addreq="${esc(s.key)}">▲ +1 vote (${r.votes})</button>` : `<span class="tag ${esc(r.status)}">${esc(r.status)}</span>`;
+    return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}${listTag(s.key)}</div><div class="a">${esc(s.artist)}</div></div><div class="acts">${act}</div></li>`;
+  }).join('') : '<li class="empty">No match in the library.</li>';
+}
+$('addQ').addEventListener('input', () => { clearTimeout(renderAddResults._t); renderAddResults._t = setTimeout(() => ensureLibrary().then(renderAddResults), 60); });
+$('addResults').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-addreq]'); if (!b) return;
+  b.disabled = true;
+  try {
+    const j = await api(`/api/dj/events/${eventId}/request`, { method: 'POST', body: JSON.stringify({ key: b.dataset.addreq, name: $('addName').value.trim() }) });
+    toast(j.created ? `➕ Added “${j.song.title}”` : `▲ Vote added to “${j.song.title}”`);
+    $('addName').value = '';
+    await refresh(); renderAddResults();
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
+});
+
 $('pause').onchange = async (e) => {
   try { await api(`/api/dj/events/${eventId}`, { method: 'PATCH', body: JSON.stringify({ paused: e.target.checked }) }); toast(e.target.checked ? 'Requests paused' : 'Requests open'); await loadEvents(); }
   catch (err) { toast(err.message, true); }
@@ -476,14 +523,19 @@ document.addEventListener('click', async (e) => {
 
 // ---------- must play (couple's planning) ----------
 function mustRow(m, icon) {
-  return `<li class="item"><div class="meta"><div class="t">${icon} ${esc(m.title)}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
+  const at = playedAt(m);
+  return `<li class="item${at ? ' done-item' : ''}"><div class="meta"><div class="t">${icon} ${esc(m.title)}${at ? `<span class="tag played">✓ played ${esc(new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span>` : ''}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
       <div class="a">${esc(m.artist || '—')}</div>${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
-      <div class="acts"><button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`;
+      <div class="acts">${m.played_at ? `<button class="btn ghost" data-must="unplay" data-key="${esc(m.key)}">↩ Not played</button>`
+        : at ? '' : `<button class="btn play" data-must="played" data-key="${esc(m.key)}">✓ Played</button>`}<button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`;
 }
 function renderMust() {
   if (!plan || plan.eventId !== eventId) return;
   $('nMust').textContent = `(${plan.must.length})`;
   $('mustCnt').textContent = String(plan.must.length); $('niceCnt').textContent = String(plan.nice.length);
+  const nPlayed = (xs) => xs.filter(playedAt).length;
+  $('mustPlayed').textContent = plan.must.length ? `${nPlayed(plan.must)} played` : '';
+  $('nicePlayed').textContent = plan.nice.length ? `${nPlayed(plan.nice)} played` : '';
   const g = plan.guest_requests || 'free';
   $('planGr').innerHTML = `🎤 Guest requests: <span class="grbadge ${g}">${esc(GUEST_REQUESTS[g])}</span>${plan.guest_requests_by ? ` <span class="muted">set by ${plan.guest_requests_by === 'dj' ? 'you' : 'the couple'} · change it in Events → Edit</span>` : ''}`;
   const by = new Map(plan.moments.map((m) => [m.id, m]));
@@ -514,9 +566,10 @@ document.addEventListener('click', async (e) => {
     catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
     return;
   }
-  if (b.dataset.must === 'remove') {
+  if (b.dataset.must) {
     b.disabled = true;
-    try { const j = await api(`/api/dj/events/${ev.id}/plan`, { method: 'POST', body: JSON.stringify({ itemKey: b.dataset.key, remove: true }) }); plan = { eventId: ev.id, ...j }; renderMust(); toast('Removed'); }
+    const body = b.dataset.must === 'remove' ? { itemKey: b.dataset.key, remove: true } : { itemKey: b.dataset.key, played: b.dataset.must === 'played' };
+    try { const j = await api(`/api/dj/events/${ev.id}/plan`, { method: 'POST', body: JSON.stringify(body) }); plan = { eventId: ev.id, ...j }; renderMust(); render(); toast({ remove: 'Removed', played: '✓ Marked played', unplay: 'Marked not played' }[b.dataset.must]); }
     catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
   }
 });

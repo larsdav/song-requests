@@ -100,6 +100,14 @@
   .rulechip small{opacity:.8;font-weight:600}
   .rulechip button{background:transparent;color:#ffb3cf;border:1px solid #6b2a46;border-radius:999px;min-height:32px;padding:0 10px;font-size:13px}
   .rform{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:8px}
+  .tag.must{background:#4a3a10;color:#ffe2a8} .tag.nice{background:#173a3a;color:#bff3ea}
+  body.light .tag.must{background:#fff0c9;color:#6b4a00} body.light .tag.nice{background:#dcf5f1;color:#0d5a4e}
+  .banner.mustleft{display:block;width:100%;text-align:left;font:inherit;cursor:pointer;background:#4a3a10;border:1px solid var(--gold);color:#ffe2a8}
+  body.light .banner.mustleft{background:#fff4dc;color:#6b4a00}
+  .addreq summary{cursor:pointer;font-weight:700;min-height:32px;display:flex;align-items:center;gap:6px}
+  .addreq .rform{grid-template-columns:1fr minmax(0,200px)}
+  @media (max-width:520px){.addreq .rform{grid-template-columns:1fr}}
+  li.item.done-item{opacity:.6}
   .rform input,.rform select{width:100%;min-height:48px;font-size:16px;padding:10px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
   .moms{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px}
   .moms div{background:var(--bg);border-radius:12px;padding:10px 12px;border:1px solid var(--line)}
@@ -153,6 +161,12 @@
     </div>
 
     <section id="tab-list">
+      <button type="button" class="banner mustleft" id="mustLeft" hidden></button>
+      <details class="panel addreq" id="addReq">
+        <summary>➕ Add a request <span class="muted">(a guest asked in person)</span></summary>
+        <div class="rform" style="margin-top:10px"><input id="addQ" type="search" placeholder="Search the library…" autocomplete="off" aria-label="Search the library"><input id="addName" maxlength="30" placeholder="For (name, optional)" autocomplete="off" aria-label="Requested by" style="max-width:200px"></div>
+        <ul class="list" id="addResults" style="margin-top:10px"></ul>
+      </details>
       <div class="panel nowpanel" id="nowPanel" hidden></div>
       <ul class="list" id="list"></ul>
     </section>
@@ -165,9 +179,10 @@
         <p class="muted" id="planGr" style="margin:10px 0 0"></p>
       </div>
       <div class="panel" id="planNotesPanel"><h3>💃 Special moments</h3><div class="moms" id="planMoments"></div><div class="pn" id="planNotes" style="margin-top:10px"></div></div>
-      <h3>⭐ Must Play <span class="count" id="mustCnt"></span></h3>
+      <h3>⭐ Must Play <span class="count" id="mustCnt"></span> <small class="muted" id="mustPlayed"></small></h3>
+      <p class="muted" style="margin:-4px 0 8px">Tick songs as you play them. Requests you mark Playing or Played count by themselves.</p>
       <ul class="list" id="mustList"></ul>
-      <h3 style="margin-top:18px">🙂 Nice to Play <span class="count" id="niceCnt"></span></h3>
+      <h3 style="margin-top:18px">🙂 Nice to Play <span class="count" id="niceCnt"></span> <small class="muted" id="nicePlayed"></small></h3>
       <ul class="list" id="niceList"></ul>
     </section>
 

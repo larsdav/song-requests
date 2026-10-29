@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS must_play (
   source TEXT NOT NULL DEFAULT 'couple',
   created_at INTEGER NOT NULL,
   list TEXT NOT NULL DEFAULT 'must',      -- must | nice (only must counts toward must_limit)
+  played_at INTEGER NOT NULL DEFAULT 0,  -- DJ marked it played (0 = not marked)
   PRIMARY KEY (event_id, item_key)
 ) WITHOUT ROWID;
 

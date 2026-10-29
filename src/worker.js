@@ -1,6 +1,6 @@
 // Song Requests — Cloudflare Worker (D1 + inlined static assets), multi-event.
 import { ASSETS } from './assets.gen.js';
-import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
+import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, NAME_MAX, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
@@ -574,6 +574,39 @@ async function djAction(request, env, ev) {
   return json({ ok: true, key, status });
 }
 
+// DJ adds a request by hand (a guest asked at the booth). One vote, under the guest's name or "DJ". The request
+// window, pause and spam limits don't apply; Do Not Play does (it's the couple's wish).
+async function djAddRequest(request, env, ev) {
+  const b = await readJSON(request);
+  const key = b && String(b.key || '');
+  if (!KEY_RE.test(key)) return json({ error: 'Bad song' }, 400);
+  if (ev.status !== 'active') return json({ error: 'This event is archived. Restore it in the Events tab first.' }, 410);
+  const db = env.DB;
+  const song = await findSong(db, await getMeta(db), key);
+  if (!song) return json({ error: 'Song not found in the library' }, 404);
+  const [dnpR, reqR, rulesR] = await db.batch([
+    db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
+    db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
+    db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
+  ]);
+  const rule = ruleFor(rulesR.results, song.vs);
+  if (dnpR.results.length || rule) return json({ error: `That song is on this event's Do Not Play list${rule ? ` (${ruleLabel(rule)})` : ''}. Remove the block first.` }, 409);
+  const cur = reqR.results[0];
+  if (cur && cur.status !== 'queue') return json({ error: cur.status === 'playing' ? "That one's playing right now." : `Already ${cur.status}. Use Undo in the Done tab to queue it again.` }, 409);
+  const name = clean(b.name || '').replace(/[<>"`\\{}[\]=]/g, '').slice(0, NAME_MAX) || 'DJ';
+  const now = Date.now();
+  const device = `dj-${now.toString(36)}-${newToken().slice(0, 8)}`; // unique: each hand-added request is one vote
+  const res = await db.batch([
+    db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, 'queue', 0, ?5, ?5) ON CONFLICT(event_id, song_key) DO NOTHING`).bind(ev.id, key, song.title, song.artist, now),
+    db.prepare('INSERT INTO votes (event_id, song_key, device, ip, note, created_at, name) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(ev.id, key, device, '', cleanNote(b.note || ''), now, name),
+    db.prepare(`UPDATE requests SET votes = (SELECT COUNT(*) FROM votes WHERE event_id = ?1 AND song_key = ?2) WHERE event_id = ?1 AND song_key = ?2`).bind(ev.id, key),
+    bumpRev(db, ev.id),
+  ]);
+  await purgeEvent(request.url, ev.slug);
+  return json({ ok: true, created: res[0].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist } });
+}
+
 // ---------- Do Not Play: songs + artist / genre rules ----------
 async function dnpList(env, ev) {
   const db = env.DB;
@@ -766,22 +799,36 @@ function readPlan(ev) {
 const momentList = (plan) => MOMENTS.map((m) => ({ id: m.id, label: m.label, ...(plan.moments[m.id] || { title: '', artist: '', key: '', in_library: 0, note: '', choice: '' }) }));
 async function planData(env, ev) {
   const db = env.DB;
-  const [must, dnp, rules] = await db.batch([
-    db.prepare('SELECT item_key AS key, title, artist, in_library, note, source, list, created_at FROM must_play WHERE event_id = ? ORDER BY created_at ASC').bind(ev.id),
+  const [must, dnp, rules, played] = await db.batch([
+    db.prepare('SELECT item_key AS key, title, artist, in_library, note, source, list, created_at, played_at FROM must_play WHERE event_id = ? ORDER BY created_at ASC').bind(ev.id),
     db.prepare('SELECT song_key AS key, title, artist, source, created_at FROM do_not_play WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id),
     db.prepare('SELECT kind, value, label, source, n, created_at FROM dnp_rules WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id),
+    db.prepare(`SELECT song_key AS key, title, artist, updated_at AS at FROM requests WHERE event_id = ? AND status IN ('played', 'playing') ORDER BY updated_at ASC`).bind(ev.id),
   ]);
   const plan = readPlan(ev);
-  return { must: must.results.filter((m) => m.list !== 'nice'), nice: must.results.filter((m) => m.list === 'nice'), dnp: dnp.results, rules: rules.results,
+  // A list song counts as played when the DJ ticked it, or when it went through the queue as a request.
+  const reqAt = new Map(played.results.map((r) => [r.key, r.at]));
+  const items = must.results.map((m) => ({ ...m, played_at: m.played_at || reqAt.get(m.key) || 0 }));
+  return { must: items.filter((m) => m.list !== 'nice'), nice: items.filter((m) => m.list === 'nice'), dnp: dnp.results, rules: rules.results, played: played.results,
     rules_rev: Number(ev.rules_rev || 0), moments: momentList(plan), other: plan.other, guest_requests: guestMode(ev), guest_requests_by: ev.guest_requests_by || '' };
 }
 async function planGet(env, ev) {
   // Couple view: event basics + their lists. No guest requests, guest names or notes, or DJ data.
-  const d = await planData(env, ev);
+  const { played, ...d } = await planData(env, ev);
   const lim = mustLimit(ev);
-  return json({ event: { name: ev.name, display_name: ev.display_name || '', date: ev.event_date, color: ev.theme_color, status: ev.status }, ...d,
+  return json({ event: { name: ev.name, display_name: ev.display_name || '', date: ev.event_date, color: ev.theme_color, status: ev.status }, ...d, night: nightList(ev, played, d),
     limits: { items: PLAN_MAX_ITEMS, must: lim, must_used: d.must.length } },
     200, { 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
+}
+// From the event day on, the couple sees what was played (a keepsake): songs that went through the queue plus
+// list songs the DJ ticked, in play order. Titles only: no votes, guest names or notes. null before the day.
+function nightList(ev, played, d) {
+  if (ev.event_date > todayISO() && ev.status === 'active') return null;
+  const list = new Map([...d.must, ...d.nice].map((m) => [m.key, m.list === 'nice' ? 'nice' : 'must']));
+  const out = played.map((r) => ({ title: r.title, artist: r.artist, at: r.at, list: list.get(r.key) || '' }));
+  const seen = new Set(played.map((r) => r.key));
+  for (const m of [...d.must, ...d.nice]) if (m.played_at && !seen.has(m.key)) out.push({ title: m.title, artist: m.artist, at: m.played_at, list: list.get(m.key) });
+  return out.sort((a, b) => a.at - b.at);
 }
 // A song for the couple's lists / moments: a library key, or typed title + artist. Typed songs that
 // are really in the library (any version) become library items; the rest get 'f' + group key.
@@ -909,8 +956,10 @@ async function djPlan(request, env, ev) {
   if (request.method === 'POST') {
     const b = await readJSON(request);
     const k = b && String(b.itemKey || '');
-    if (!b || !b.remove || !ITEM_RE.test(k)) return json({ error: 'Bad item' }, 400);
-    await env.DB.batch([env.DB.prepare('DELETE FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, k), bumpRev(env.DB, ev.id)]);
+    if (!b || !(b.remove || typeof b.played === 'boolean') || !ITEM_RE.test(k)) return json({ error: 'Bad item' }, 400);
+    const write = b.remove ? env.DB.prepare('DELETE FROM must_play WHERE event_id = ? AND item_key = ?').bind(ev.id, k)
+      : env.DB.prepare('UPDATE must_play SET played_at = ? WHERE event_id = ? AND item_key = ?').bind(b.played ? Date.now() : 0, ev.id, k);
+    await env.DB.batch([write, bumpRev(env.DB, ev.id)]);
   }
   return json(await planData(env, ev));
 }
@@ -1044,8 +1093,8 @@ async function regroupEventData(db) {
   if (M.length) {
     const j = JSON.stringify(M);
     stmts.push(
-      db.prepare(`INSERT OR IGNORE INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list)
-        SELECT m.event_id, json_extract(j.value, '$[1]'), m.title, m.artist, m.in_library, m.note, m.source, m.created_at, m.list
+      db.prepare(`INSERT OR IGNORE INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list, played_at)
+        SELECT m.event_id, json_extract(j.value, '$[1]'), m.title, m.artist, m.in_library, m.note, m.source, m.created_at, m.list, m.played_at
         FROM must_play m JOIN json_each(?1) j ON m.item_key = json_extract(j.value, '$[0]')`).bind(j),
       db.prepare(`DELETE FROM must_play WHERE item_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j));
   }
@@ -1075,8 +1124,8 @@ async function promoteTypedSongs(db) {
     const j = JSON.stringify(M);
     // Already on a list under its library key: the typed copy is dropped.
     stmts.push(
-      db.prepare(`INSERT OR IGNORE INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list)
-        SELECT m.event_id, json_extract(j.value, '$[1]'), m.title, m.artist, 1, m.note, m.source, m.created_at, m.list
+      db.prepare(`INSERT OR IGNORE INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list, played_at)
+        SELECT m.event_id, json_extract(j.value, '$[1]'), m.title, m.artist, 1, m.note, m.source, m.created_at, m.list, m.played_at
         FROM must_play m JOIN json_each(?1) j ON m.item_key = json_extract(j.value, '$[0]')`).bind(j),
       db.prepare(`DELETE FROM must_play WHERE item_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j));
   }
@@ -1279,6 +1328,7 @@ async function djApi(request, env, p, m) {
       return json(await djRequests(env, ev));
     }
     if (sub === '/action' && m === 'POST') return djAction(request, env, ev);
+    if (sub === '/request' && m === 'POST') return djAddRequest(request, env, ev);
     if (sub === '/dnp' && m === 'GET') return dnpList(env, ev);
     if (sub === '/dnp' && m === 'POST') return dnpChange(request, env, ev);
     if (sub === '/export.csv' && m === 'GET') return exportCSV(env, ev);

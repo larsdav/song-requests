@@ -63,6 +63,7 @@
   .rowx{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .item .t.wrap{white-space:normal}
   @media (max-width:560px){ .row,.row3{grid-template-columns:1fr} }
+  .night .rank{width:auto;min-width:68px;font-size:13px;white-space:nowrap;text-align:left}
 </style>
 </head>
 <body>
@@ -84,6 +85,7 @@
       <button data-t="dnp">🚫 Do Not Play <span id="nDnp"></span></button>
       <button data-t="moments">💃 Moments <span id="nMom"></span></button>
       <button data-t="guests">🎤 Guest requests</button>
+      <button data-t="night" id="nightTab" hidden>🎶 Your night <span id="nNight"></span></button>
     </div>
 
     <div class="panel" id="searchPanel">
@@ -151,6 +153,16 @@
         <div class="f"><textarea id="n_other" maxlength="1000" placeholder="e.g. Lots of older relatives, keep it clean before 9pm"></textarea></div>
         <div style="margin-top:12px;display:flex;align-items:center"><button class="btn" id="notesSave" style="min-height:50px">Save</button><span class="saved" id="savedMsg"></span></div>
       </form>
+    </section>
+
+    <section id="t-night" hidden>
+      <div class="panel">
+        <h2>🎶 Your night</h2>
+        <p class="muted">The songs your DJ marked as played, in order: guest requests and songs from your lists (⭐ Must Play, 🙂 Nice to Play). Songs played straight from the DJ's software without being marked aren't here.</p>
+        <p id="nightEmpty" class="hint" style="text-align:left" hidden>Nothing marked as played yet. Check back after the party!</p>
+        <ol class="list night" id="nightList"></ol>
+        <button class="btn ghost" type="button" id="nightCopy" hidden style="margin-top:12px;min-height:48px">📋 Copy the list</button>
+      </div>
     </section>
 
     <section id="t-guests" hidden>

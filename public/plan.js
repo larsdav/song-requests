@@ -102,7 +102,22 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
     $('grBy').textContent = st.guest_requests_by === 'dj' ? 'Your DJ last set this. You can still change it, or talk to your DJ.' : '';
     renderMoments();
     renderResults();
+    renderNight();
   }
+  // From the wedding day on: what was played (server sends night = null before the day).
+  const ctTime = (ms) => new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' });
+  function renderNight() {
+    const n = st.night;
+    $('nightTab').hidden = !n;
+    if (!n) return;
+    $('nNight').textContent = n.length ? `(${n.length})` : '';
+    $('nightEmpty').hidden = !!n.length; $('nightCopy').hidden = !n.length;
+    $('nightList').innerHTML = n.map((x) => `<li class="item"><span class="rank">${esc(ctTime(x.at))}</span><div class="meta"><div class="t">${x.list === 'must' ? '⭐ ' : x.list === 'nice' ? '🙂 ' : ''}${esc(x.title)}</div><div class="a">${esc(x.artist || '')}</div></div></li>`).join('');
+  }
+  $('nightCopy').onclick = async () => {
+    const text = st.night.map((x) => `${x.title}${x.artist ? ` - ${x.artist}` : ''}`).join('\n');
+    try { await navigator.clipboard.writeText(text); toast(`📋 Copied ${st.night.length} songs`); } catch { toast('Copy failed. Select the list instead.', true); }
+  };
   function renderResults() {
     const q = norm($('q').value);
     if (!q || !st) { $('results').innerHTML = ''; return; }
@@ -172,7 +187,7 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   function setTab(t) {
     tab = t;
     document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
-    for (const x of ['must', 'nice', 'dnp', 'moments', 'guests']) $('t-' + x).hidden = t !== x;
+    for (const x of ['must', 'nice', 'dnp', 'moments', 'guests', 'night']) $('t-' + x).hidden = t !== x;
     $('searchPanel').hidden = !['must', 'nice', 'dnp'].includes(t);
     $('freePanel').hidden = !['must', 'nice'].includes(t);
     $('freeAdd').textContent = t === 'nice' ? 'Add to Nice' : 'Add to Must';
@@ -257,7 +272,12 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
 
   (async () => {
     if (!token) { $('err').hidden = false; $('err').textContent = 'This planning link is not valid.'; $('eventName').textContent = ''; return; }
-    try { apply(await call('')); $('main').hidden = false; setTab(['must', 'nice', 'dnp', 'moments', 'guests'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'must'); }
+    try {
+      apply(await call('')); $('main').hidden = false;
+      const h = location.hash.slice(1);
+      // After the party, open on what was played.
+      setTab(['must', 'nice', 'dnp', 'moments', 'guests', 'night'].includes(h) && (h !== 'night' || st.night) ? h : st.night && st.night.length ? 'night' : 'must');
+    }
     catch (e) { $('err').hidden = false; $('err').textContent = e.message; $('eventName').textContent = ''; return; }
     try {
       const j = await (await fetch('/api/library')).json();
