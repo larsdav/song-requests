@@ -123,6 +123,8 @@ const current = () => events.find((e) => e.id === eventId);
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
   if (r.status === 401) { showLogin(); throw new Error('unauthorized'); }
+  const renewed = r.headers.get('x-dj-token'); // sessions last 30 days and renew while in use
+  if (renewed) { token = renewed; localStorage.setItem('sr_dj_token', token); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Request failed');
   return j;
@@ -148,6 +150,11 @@ $('loginForm').addEventListener('submit', async (e) => {
   else $('loginErr').textContent = j.error || 'Login failed';
 });
 $('logout').onclick = () => showLogin();
+$('logoutAll').onclick = async () => {
+  if (!confirm('Sign out every device that has the DJ booth open (phones, laptops, this one)? Each will need the password again.')) return;
+  try { await api('/api/dj/logout-all', { method: 'POST', body: '{}' }); showLogin('Signed out on all devices.'); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+};
 
 // ---------- events ----------
 async function loadEvents() {
@@ -551,9 +558,10 @@ async function parseSelected() {
   if (!f) { $('libPreview').textContent = ''; return; }
   const text = await f.text();
   parsed = parseSongList(text, { order: $('libOrder').value });
+  const infoN = parsed.songs.filter((s) => s.info).length;
   const sample = parsed.songs.slice(0, 5).map((s) => `<li><b>${esc(s.title)}</b> — ${esc(s.artist)}</li>`).join('');
   $('libPreview').innerHTML = parsed.songs.length
-    ? `<b>${parsed.songs.length.toLocaleString()}</b> unique tracks found in <b>${esc(f.name)}</b>, <b>${new Set(parsed.songs.map((x) => x.gkey)).size.toLocaleString()}</b> songs once versions are grouped (${parsed.total.toLocaleString()} rows, ${parsed.skipped.length} unreadable lines skipped). Read as: <b>${esc(parsed.order)}</b>. Check that titles and artists aren't swapped:<ul>${sample}</ul>`
+    ? `<b>${parsed.songs.length.toLocaleString()}</b> unique tracks found in <b>${esc(f.name)}</b>, <b>${new Set(parsed.songs.map((x) => x.gkey)).size.toLocaleString()}</b> songs once versions are grouped (${parsed.total.toLocaleString()} rows, ${parsed.skipped.length} unreadable lines skipped)${infoN ? `, <b>${infoN.toLocaleString()}</b> with BPM/key/genre info` : ''}. Read as: <b>${esc(parsed.order)}</b>. Check that titles and artists aren't swapped:<ul>${sample}</ul>`
     : `No songs found in ${esc(f.name)}. Expected one “Artist - Title” per line or a CSV with Title and Artist columns.`;
   $('libUpload').disabled = !parsed.songs.length;
 }
@@ -566,7 +574,7 @@ $('libUpload').onclick = async () => {
   bar.hidden = false; fill.style.width = '2%'; $('libUpload').disabled = true;
   try {
     const { uploadId } = await api('/api/dj/library/begin', { method: 'POST', body: '{}' });
-    const songs = parsed.songs.map((s) => [s.title, s.artist]);
+    const songs = parsed.songs.map((s) => (s.info ? [s.title, s.artist, s.info] : [s.title, s.artist]));
     for (let i = 0; i < songs.length; i += CHUNK) {
       await api('/api/dj/library/chunk', { method: 'POST', body: JSON.stringify({ uploadId, songs: songs.slice(i, i + CHUNK) }) });
       fill.style.width = `${Math.round(((i + CHUNK) / songs.length) * 95)}%`;

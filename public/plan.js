@@ -1,4 +1,4 @@
-import { libSongs, primaryArtist, MOMENTS } from '/lib/songs.js';
+import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
 
 // Couple's planning page (/p/<token>): Must Play, Nice to Play, Do Not Play (songs, artists, genres),
 // special-moment song pickers, and whether guests can request songs.
@@ -232,7 +232,7 @@ import { libSongs, primaryArtist, MOMENTS } from '/lib/songs.js';
     if (q.length < 2 || !songs.length) { $('aSugg').innerHTML = ''; return; }
     if (!artists) {
       const m = new Map();
-      for (const s of songs) { const p = primaryArtist(s.artist); if (p && !m.has(p)) m.set(p, s.artist.split(/\s+(?:feat\.?|ft\.?|featuring|&|,|x|with)\s+/i)[0]); }
+      for (const s of songs) { const p = leadArtist(s.artist); if (p && !m.has(p)) m.set(p, leadCredit(s.artist)); } // "Earth, Wind & Fire" stays whole
       artists = [...m];
     }
     const hits = artists.filter(([n]) => n.startsWith(q) || n.includes(' ' + q)).slice(0, 6);

@@ -234,14 +234,19 @@
       </div>
       <div class="panel">
         <h3>⬆️ Replace library</h3>
-        <p class="muted">Upload a Lexicon DJ <b>Quick Copy</b> text file (<code>Artist - Title</code> or <code>Title - Artist</code>, one per line) or a CSV with Title and Artist columns. Parsed in your browser, then uploaded in chunks. All events share this library. Requests and Do Not Play lists are kept.</p>
+        <p class="muted">Upload a Lexicon DJ <b>Quick Copy</b> text file (<code>Artist - Title</code> or <code>Title - Artist</code>, one per line) or a CSV with Title and Artist columns (optional BPM, Key, Year, Genre and Length columns are kept for you, never shown to guests), or a <code>.json</code> file from <code>scripts/convert-library.mjs</code>. Parsed in your browser, then uploaded in chunks. All events share this library. Requests and Do Not Play lists are kept.</p>
         <div class="grid">
-          <div class="field"><label for="libFile">File</label><input id="libFile" type="file" accept=".txt,.csv,.tsv,text/plain,text/csv"></div>
+          <div class="field"><label for="libFile">File</label><input id="libFile" type="file" accept=".txt,.csv,.tsv,.json,text/plain,text/csv,application/json"></div>
           <div class="field"><label for="libOrder">Line order</label><select id="libOrder"><option value="auto">Auto-detect</option><option value="artist-title">Artist - Title</option><option value="title-artist">Title - Artist</option></select></div>
         </div>
         <div id="libPreview" class="muted" style="margin:12px 0"></div>
         <div class="progress" id="libProgress" hidden><div></div></div>
         <div style="display:flex;gap:8px;margin-top:12px"><button class="btn" id="libUpload" disabled style="min-height:52px;font-size:16px">Upload &amp; replace library</button></div>
+      </div>
+      <div class="panel">
+        <h3>🔐 Signed-in devices</h3>
+        <p class="muted">A device stays signed in for 30 days after it was last used. Lost a phone, or used a venue laptop? Sign every device out; each one needs the DJ password again.</p>
+        <button class="btn danger" id="logoutAll" type="button" style="min-height:48px">Sign out all devices</button>
       </div>
     </section>
   </div>

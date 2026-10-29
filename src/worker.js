@@ -1,6 +1,6 @@
 // Song Requests — Cloudflare Worker (D1 + inlined static assets), multi-event.
 import { ASSETS } from './assets.gen.js';
-import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, checkGuestName, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
+import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
@@ -163,7 +163,13 @@ function slugify(s) {
 function validDate(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z')); }
 function validColor(s) { return s === '' || /^#[0-9a-fA-F]{6}$/.test(s); }
 
-// ---------- DJ auth: token = HMAC-SHA256(DJ_PASSWORD, "dj-session-v1") ----------
+// ---------- DJ auth ----------
+// Session token "v2.<issued, base36 ms>.<HMAC-SHA256(DJ_PASSWORD, "dj-session-v2|<epoch>|<issued>")>". Valid for
+// SESSION_MS; a token older than SESSION_RENEW_MS gets a fresh one back in the x-dj-token header, so a booth
+// in use never expires. "Sign out all devices" bumps meta.dj_epoch, which invalidates every token at once.
+const SESSION_MS = 30 * 86400000;
+const SESSION_RENEW_MS = 86400000;
+const SESSION_RE = /^v2\.([0-9a-z]{1,12})\.([0-9a-f]{64})$/;
 async function hmacHex(secret, msg) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
@@ -175,13 +181,24 @@ function safeEqual(a, b) {
   for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
-async function djToken(env) { return hmacHex(env.DJ_PASSWORD, 'dj-session-v1'); }
+async function djEpoch(env) {
+  const r = await env.DB.prepare(`SELECT value FROM meta WHERE key = 'dj_epoch'`).first();
+  return r ? r.value : '0';
+}
+async function djToken(env, epoch, issued = Date.now()) {
+  const t = issued.toString(36);
+  return `v2.${t}.${await hmacHex(env.DJ_PASSWORD, `dj-session-v2|${epoch}|${t}`)}`;
+}
+// { denied: Response } or { renew: new token | '' }
 async function requireDJ(request, env) {
-  if (!env.DJ_PASSWORD) return json({ error: 'DJ password is not configured on the server.' }, 503);
+  if (!env.DJ_PASSWORD) return { denied: json({ error: 'DJ password is not configured on the server.' }, 503) };
   const auth = request.headers.get('authorization') || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  if (!safeEqual(token, await djToken(env))) return json({ error: 'Unauthorized' }, 401);
-  return null;
+  const m = (auth.startsWith('Bearer ') ? auth.slice(7) : '').match(SESSION_RE);
+  const issued = m ? parseInt(m[1], 36) : 0;
+  const age = Date.now() - issued;
+  const epoch = m && age < SESSION_MS && age > -60_000 ? await djEpoch(env) : null;
+  if (epoch === null || !safeEqual(m[0], await djToken(env, epoch, issued))) return { denied: json({ error: 'Unauthorized' }, 401) };
+  return { renew: age > SESSION_RENEW_MS ? await djToken(env, epoch) : '' };
 }
 
 // ---------- caches ----------
@@ -270,7 +287,7 @@ async function findSong(db, meta, gkey) {
 // Do Not Play rule (artist / genre / genre group) that blocks any version of a song, or null.
 function ruleFor(rules, versions) {
   for (const r of rules) {
-    if (r.kind === 'artist' && versions.some((v) => primaryArtist(v.artist) === r.value)) return r;
+    if (r.kind === 'artist' && versions.some((v) => artistMatches(r.value, v.artist))) return r;
     if (r.kind === 'genre' && versions.some((v) => genreMatches(r.value, genreOf(v.info)))) return r;
     if (r.kind === 'bucket' && versions.some((v) => { const b = bucketOf(genreOf(v.info)); return !!b && bucketValue(b) === r.value; })) return r;
   }
@@ -645,10 +662,10 @@ async function ruleKeys(env, url, kind, value) {
     if (!genres.length) return [];
     return (await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE info <> '' AND ${GENRE_SQL} IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(genres)).all()).results.map((r) => r.gkey);
   }
-  // Artist: narrow with LIKE on the longest word, then match the normalized primary artist exactly.
+  // Artist: narrow with LIKE on the longest word, then match the lead act (or, for old rules, primary artist) exactly.
   const w = value.split(' ').sort((a, b) => b.length - a.length)[0];
   if (!w) return [];
-  const arts = (await db.prepare(`SELECT DISTINCT artist FROM ${t} WHERE artist LIKE ?`).bind(`%${w}%`).all()).results.map((r) => r.artist).filter((a) => primaryArtist(a) === value);
+  const arts = (await db.prepare(`SELECT DISTINCT artist FROM ${t} WHERE artist LIKE ?`).bind(`%${w}%`).all()).results.map((r) => r.artist).filter((a) => artistMatches(value, a));
   if (!arts.length) return [];
   return (await db.prepare(`SELECT DISTINCT gkey FROM ${t} WHERE artist IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(arts)).all()).results.map((r) => r.gkey);
 }
@@ -667,7 +684,7 @@ async function ruleChange(request, env, ev, b, source) {
     ]);
   } else {
     let label = cleanNote(b.value || '').slice(0, 80);
-    const value = kind === 'artist' ? primaryArtist(label) : normGenre(label);
+    const value = kind === 'artist' ? leadArtist(label) : normGenre(label);
     if (!value) return json({ error: kind === 'artist' ? 'Type an artist name' : 'Pick a genre' }, 400);
     if (kind === 'bucket') { const g = bucketByValue(value); if (!g) return json({ error: 'Pick a genre group' }, 400); label = g.name; }
     const [cnt, have] = await db.batch([
@@ -696,7 +713,8 @@ async function rulesWithKeys(env, ev) {
   const { results } = await env.DB.prepare('SELECT kind, value, label, source, n, keys FROM dnp_rules WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id).all();
   return json({ rev: Number(ev.rules_rev || 0), rules: results.map((r) => ({ ...r, keys: JSON.parse(r.keys || '[]') })) });
 }
-// After a library upload, rules are re-matched against the new songs.
+// After a library upload, rules are re-matched against the new songs, and queued requests they now cover
+// drop out as skipped (the same as adding the rule would have done).
 async function refreshRuleKeys(env, url) {
   const db = env.DB;
   const { results } = await db.prepare('SELECT event_id, kind, value FROM dnp_rules').all();
@@ -705,6 +723,7 @@ async function refreshRuleKeys(env, url) {
   for (const r of results) {
     const keys = await ruleKeys(env, url, r.kind, r.value);
     stmts.push(db.prepare('UPDATE dnp_rules SET keys = ?, n = ? WHERE event_id = ? AND kind = ? AND value = ?').bind(JSON.stringify(keys), keys.length, r.event_id, r.kind, r.value));
+    if (keys.length) stmts.push(db.prepare(`UPDATE requests SET status = 'skipped', updated_at = ? WHERE event_id = ? AND status = 'queue' AND song_key IN (SELECT value FROM json_each(?))`).bind(now, r.event_id, JSON.stringify(keys)));
   }
   stmts.push(db.prepare('UPDATE events SET rules_rev = ? WHERE id IN (SELECT DISTINCT event_id FROM dnp_rules)').bind(now));
   await db.batch(stmts);
@@ -1145,43 +1164,14 @@ export default {
         const body = (await readJSON(request)) || {};
         const ok = safeEqual(await hmacHex('cmp', String(body.password || '')), await hmacHex('cmp', env.DJ_PASSWORD));
         if (!ok) return json({ error: 'Wrong password' }, 401);
-        return json({ token: await djToken(env) });
+        return json({ token: await djToken(env, await djEpoch(env)) });
       }
       if (p.startsWith('/api/dj/')) {
-        const denied = await requireDJ(request, env);
-        if (denied) return denied;
-        if (p === '/api/dj/events' && m === 'GET') return json(await djEvents(env));
-        if (p === '/api/dj/events' && m === 'POST') return createEvent(request, env);
-        if (p === '/api/dj/library' && m === 'GET') return json(await libraryStatus(env));
-        if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);
-        if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
-        if (p === '/api/dj/library/commit' && m === 'POST') return libraryCommit(request, env);
-        if (p === '/api/dj/library/regroup' && m === 'POST') return libraryRegroup(env);
-        if (p === '/api/dj/genres' && m === 'GET') return json(await genresPayload(env, request.url));
-        const vm = p.match(/^\/api\/dj\/versions\/([0-9a-z]{1,13})$/);
-        if (vm && m === 'GET') return versionsFor(env, vm[1]);
-        if ((mm = p.match(/^\/api\/dj\/events\/(\d+)(\/[a-z.-]+)?$/))) {
-          const ev = await env.DB.prepare('SELECT * FROM events WHERE id = ?').bind(Number(mm[1])).first();
-          if (!ev) return json({ error: 'Event not found' }, 404);
-          const sub = mm[2] || '';
-          if (sub === '' && m === 'PATCH') return updateEvent(request, env, ev);
-          if (sub === '/requests' && m === 'GET') {
-            // DJ booth poll: ?rev=<last seen>. The event row was just read (one cheap query), so an
-            // unchanged event costs no further reads.
-            const since = sinceRev(request.url);
-            if (since !== null && Number(ev.rev || 0) === since) return unchanged(since);
-            return json(await djRequests(env, ev));
-          }
-          if (sub === '/action' && m === 'POST') return djAction(request, env, ev);
-          if (sub === '/dnp' && m === 'GET') return dnpList(env, ev);
-          if (sub === '/dnp' && m === 'POST') return dnpChange(request, env, ev);
-          if (sub === '/export.csv' && m === 'GET') return exportCSV(env, ev);
-          if (sub === '/plan-token' && m === 'POST') return regenPlanToken(request, env, ev);
-          if (sub === '/plan' && (m === 'GET' || m === 'POST')) return djPlan(request, env, ev);
-          if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
-          if (sub === '/runsheet' && m === 'GET') return runSheet(env, ev);
-        }
-        return json({ error: 'Not found' }, 404);
+        const auth = await requireDJ(request, env);
+        if (auth.denied) return auth.denied;
+        const res = await djApi(request, env, p, m);
+        if (auth.renew && res.status < 400) res.headers.set('x-dj-token', auth.renew);
+        return res;
       }
       if (p.startsWith('/api/')) return json({ error: 'Not found' }, 404);
 
@@ -1195,4 +1185,56 @@ export default {
       return json({ error: 'Server error' }, 500);
     }
   },
+  // Daily cron (wrangler.toml [triggers]): close events that are over.
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(autoArchive(env));
+  },
 };
+
+// Events dated 2+ days ago are archived, so an old table card's QR code stops taking requests. An event
+// the DJ restored or edited in the last 2 days is left alone (restoring an old event keeps it open).
+async function autoArchive(env) {
+  const r = await env.DB.prepare(`UPDATE events SET status = 'archived', rev = rev + 1 WHERE status = 'active' AND event_date < ? AND updated_at < ?`)
+    .bind(todayISO(-2), Date.now() - 2 * 86400000).run();
+  if (r.meta.changes) console.log(`auto-archived ${r.meta.changes} event(s)`);
+}
+
+async function djApi(request, env, p, m) {
+  let mm;
+  if (p === '/api/dj/logout-all' && m === 'POST') {
+    await setMeta(env.DB, { dj_epoch: Date.now() });
+    return json({ ok: true });
+  }
+  if (p === '/api/dj/events' && m === 'GET') return json(await djEvents(env));
+  if (p === '/api/dj/events' && m === 'POST') return createEvent(request, env);
+  if (p === '/api/dj/library' && m === 'GET') return json(await libraryStatus(env));
+  if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);
+  if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
+  if (p === '/api/dj/library/commit' && m === 'POST') return libraryCommit(request, env);
+  if (p === '/api/dj/library/regroup' && m === 'POST') return libraryRegroup(env);
+  if (p === '/api/dj/genres' && m === 'GET') return json(await genresPayload(env, request.url));
+  const vm = p.match(/^\/api\/dj\/versions\/([0-9a-z]{1,13})$/);
+  if (vm && m === 'GET') return versionsFor(env, vm[1]);
+  if ((mm = p.match(/^\/api\/dj\/events\/(\d+)(\/[a-z.-]+)?$/))) {
+    const ev = await env.DB.prepare('SELECT * FROM events WHERE id = ?').bind(Number(mm[1])).first();
+    if (!ev) return json({ error: 'Event not found' }, 404);
+    const sub = mm[2] || '';
+    if (sub === '' && m === 'PATCH') return updateEvent(request, env, ev);
+    if (sub === '/requests' && m === 'GET') {
+      // DJ booth poll: ?rev=<last seen>. The event row was just read (one cheap query), so an
+      // unchanged event costs no further reads.
+      const since = sinceRev(request.url);
+      if (since !== null && Number(ev.rev || 0) === since) return unchanged(since);
+      return json(await djRequests(env, ev));
+    }
+    if (sub === '/action' && m === 'POST') return djAction(request, env, ev);
+    if (sub === '/dnp' && m === 'GET') return dnpList(env, ev);
+    if (sub === '/dnp' && m === 'POST') return dnpChange(request, env, ev);
+    if (sub === '/export.csv' && m === 'GET') return exportCSV(env, ev);
+    if (sub === '/plan-token' && m === 'POST') return regenPlanToken(request, env, ev);
+    if (sub === '/plan' && (m === 'GET' || m === 'POST')) return djPlan(request, env, ev);
+    if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
+    if (sub === '/runsheet' && m === 'GET') return runSheet(env, ev);
+  }
+  return json({ error: 'Not found' }, 404);
+}

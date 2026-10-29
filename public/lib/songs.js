@@ -70,6 +70,13 @@ export function primaryArtist(artist) {
     .split(/\s+x\s+/)[0];
   return norm(a).replace(/^the /, '');
 }
+// Lead act of a credit: text before feat./ft./featuring/with/vs/x/(/; only, so a band name with "&", ",",
+// "and", "+" or "/" in it stays whole ("Earth, Wind & Fire", "Simon & Garfunkel", "AC/DC").
+export const leadCredit = (artist) => clean(artist).split(/\s+(?:feat\.?|ft\.?|featuring|with|vs\.?)\s+|\s*[(;]\s*/i)[0].split(/\s+x\s+/)[0].trim();
+export const leadArtist = (artist) => norm(leadCredit(artist)).replace(/^the /, '');
+// Artist Do Not Play rule. New rules store the typed name's lead act ("earth wind and fire") and match
+// only that act; older rules stored the primary artist ("earth"), which still matches as before.
+export const artistMatches = (ruleValue, artist) => !!ruleValue && (primaryArtist(artist) === ruleValue || leadArtist(artist) === ruleValue);
 export const groupKey = (title, artist, base) => songKey(base ?? baseTitle(title), primaryArtist(artist));
 // Pick the version whose title/artist is shown for a group: fewest stripped characters, then
 // alphabetical, so the choice is stable across uploads.
@@ -111,6 +118,21 @@ function splitDelimited(line, d) {
 
 const TITLE_COLS = ['title', 'name', 'song', 'track', 'track title', 'song title', 'track name'];
 const ARTIST_COLS = ['artist', 'artists', 'artist name', 'performer'];
+// Optional DJ-only track facts in a table, stored as info "bpm|key|year|genre|seconds".
+const INFO_COLS = [['bpm', 'tempo'], ['key', 'musical key', 'initial key', 'camelot', 'key camelot'], ['year', 'release year'],
+  ['genre', 'genres'], ['time', 'length', 'duration', 'track length']];
+const seconds = (v) => {
+  const s = String(v || '').trim();
+  if (/^\d+(:\d{1,2}){1,2}(\.\d+)?$/.test(s)) return String(s.split(':').reduce((t, p) => t * 60 + Math.floor(Number(p)), 0));
+  const n = Number(s);
+  return n > 0 ? String(Math.round(n > 36000 ? n / 1000 : n)) : ''; // plain seconds, or milliseconds
+};
+const infoField = (v) => clean(v).replace(/\|/g, '/').slice(0, 30);
+export function makeInfo(bpm, key, year, genre, time) {
+  const b = Number(String(bpm || '').replace(',', '.'));
+  const info = [b > 0 ? String(Math.round(b * 10) / 10) : '', infoField(key), /^\d{4}$/.test(String(year || '').trim()) ? String(year).trim() : '', infoField(genre), seconds(time)].join('|');
+  return info === '||||' ? '' : info;
+}
 
 /**
  * Parse a song list. Accepts:
@@ -120,7 +142,13 @@ const ARTIST_COLS = ['artist', 'artists', 'artist name', 'performer'];
  * Returns { songs: [{title, artist, key, gkey}], skipped: [lines], order, format, total }.
  */
 export function parseSongList(text, { order = 'auto' } = {}) {
-  const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  text = String(text).replace(/^\uFEFF/, '');
+  // scripts/convert-library.mjs output: [[title, artist, info], ...]
+  if (/^\s*\[\s*\[/.test(text)) {
+    let rows = null; try { rows = JSON.parse(text); } catch {}
+    if (Array.isArray(rows)) return dedupe(rows.filter(Array.isArray).map(([title, artist, info]) => ({ title: clean(title), artist: clean(artist), info: typeof info === 'string' ? info : '' })), [], 'columns', 'json');
+  }
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
   const raw = []; const skipped = [];
   let format = 'lines'; let usedOrder = order;
 
@@ -131,7 +159,7 @@ export function parseSongList(text, { order = 'auto' } = {}) {
     const cols = splitDelimited(head, d).map((c) => c.toLowerCase());
     const ti = cols.findIndex((c) => TITLE_COLS.includes(c));
     const ai = cols.findIndex((c) => ARTIST_COLS.includes(c));
-    if (ti >= 0 && ai >= 0) { table = { d, ti, ai }; break; }
+    if (ti >= 0 && ai >= 0) { table = { d, ti, ai, ii: INFO_COLS.map((names) => cols.findIndex((c) => names.includes(norm(c)))) }; break; }
   }
 
   if (table) {
@@ -139,7 +167,8 @@ export function parseSongList(text, { order = 'auto' } = {}) {
     for (const line of lines.slice(1)) {
       const cols = splitDelimited(line, table.d);
       const title = clean(cols[table.ti]); const artist = clean(cols[table.ai]);
-      if (title) raw.push({ title, artist }); else skipped.push(line);
+      const info = makeInfo(...table.ii.map((i) => (i >= 0 ? cols[i] : '')));
+      if (title) raw.push({ title, artist, info }); else skipped.push(line);
     }
   } else {
     const SEP = /\s+[-–—]\s+/g;
@@ -174,15 +203,18 @@ export function parseSongList(text, { order = 'auto' } = {}) {
     }
   }
 
+  return dedupe(raw, skipped, usedOrder, format);
+}
+function dedupe(raw, skipped, order, format) {
   const seen = new Set(); const songs = [];
   for (const s of raw) {
     const title = s.title.slice(0, 300); const artist = s.artist.slice(0, 300);
     if (!norm(title)) continue;
     const key = songKey(title, artist);
     if (seen.has(key)) continue;
-    seen.add(key); songs.push({ title, artist, key, gkey: groupKey(title, artist) });
+    seen.add(key); songs.push({ title, artist, key, gkey: groupKey(title, artist), info: s.info || '' });
   }
-  return { songs, skipped, order: usedOrder, format, total: raw.length };
+  return { songs, skipped, order, format, total: raw.length };
 }
 
 // /api/library payload -> [{key, title, artist, v}]. Format 'g3' rows are [title, artist, versions?]
@@ -203,7 +235,10 @@ export function libSongs(payload) {
 // same check, so a guest page that skips it still can't send a request without a name.
 const NAME_JUNK = new Set(['asdf', 'asdfg', 'asdfgh', 'qwerty', 'qwer', 'xxx', 'none', 'null', 'undefined', 'anon', 'anonymous',
   'noname', 'no name', 'nobody', 'na', 'n a', 'test', 'name', 'first name', 'your name', 'idk', 'nope', 'dj']);
-const NAME_BAD = /(fuck|shit|bitch|cunt|asshole|pussy|whore|slut|nigg|penis|vagina|porn)/i;
+// Checked per word: a word that starts or ends with a swear, or is one of a few whole words. Matching
+// inside words rejected real names ("Ashita", "Siriporn", "Pornthip").
+const NAME_BAD = /^(fuck|shit|bitch|cunt|asshole|pussy|whore|slut|nigg)|(fuck|shit|bitch|cunt|asshole|pussy|whore|slut)$|^(penis|vagina|porn|porno)$/;
+const badName = (n) => n.split(' ').some((w) => NAME_BAD.test(w)) || (/^(\S )+\S$/.test(n) && NAME_BAD.test(n.replace(/ /g, ''))); // "f u c k"
 export const NAME_MAX = 30;
 export function checkGuestName(raw) {
   const name = clean(raw).replace(/[<>"`\\{}[\]=]/g, '').replace(/\s+/g, ' ').trim();
@@ -212,7 +247,7 @@ export function checkGuestName(raw) {
   if (!/\p{L}/u.test(name)) return { error: 'Please enter your first name (letters, please).' };
   if (/https?:|www\.|\.(com|net|org|io)\b|@/i.test(name)) return { error: 'Just your first name, please.' };
   const n = norm(name);
-  if (/^(.)\1{2,}$/.test(n.replace(/ /g, '')) || NAME_JUNK.has(n) || NAME_BAD.test(n.replace(/ /g, ''))) return { error: 'Please enter your real first name.' };
+  if (/^(.)\1{2,}$/.test(n.replace(/ /g, '')) || NAME_JUNK.has(n) || badName(n)) return { error: 'Please enter your real first name.' };
   return { name };
 }
 
