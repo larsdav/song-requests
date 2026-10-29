@@ -1,0 +1,20 @@
+# Runs the test suite (unit tests + the Worker in Miniflare with a local D1) on every push and pull request.
+# Deploys stay manual (`npx wrangler deploy`), so a red run here means: fix before deploying.
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test

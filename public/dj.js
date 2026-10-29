@@ -168,6 +168,7 @@ $('logoutAll').onclick = async () => {
 async function loadEvents() {
   const j = await api('/api/dj/events');
   events = j.events; eventsLoaded = true; today = j.today || today;
+  renderErrors(j.errors);
   if (!events.find((e) => e.id === eventId)) eventId = j.defaultId;
   renderEventSel();
   renderEventList();
@@ -377,6 +378,18 @@ document.getElementById('tab-list').addEventListener('click', async (e) => {
   refresh();
 });
 $('mustLeft').onclick = () => setTab('must');
+
+// Server errors since the last dismiss (counted by the Worker; see recordError in src/worker.js).
+function renderErrors(e) {
+  $('errBanner').hidden = !e;
+  if (!e) return;
+  $('errHead').textContent = `⚠️ ${e.count} server error${e.count === 1 ? '' : 's'} (first ${ago(e.first_at)}, latest ${ago(e.last_at)}). Latest:`;
+  $('errText').textContent = e.last;
+}
+$('errClear').onclick = async () => {
+  try { await api('/api/dj/errors/clear', { method: 'POST', body: '{}' }); renderErrors(null); toast('Dismissed'); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+};
 
 // ---------- DJ adds a request (a guest asked in person) ----------
 function renderAddResults() {

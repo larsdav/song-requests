@@ -1187,6 +1187,12 @@ async function libraryCommit(request, env) {
 }
 
 // ---------- pages ----------
+// Every page: scripts only from this site (no inline script, so injected markup can't run code), no framing
+// (stops clickjacking of the DJ booth and planning page), HTTPS only. Inline styles are used throughout.
+const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "connect-src 'self'",
+  "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+const PAGE_HEADERS = { 'content-security-policy': CSP, 'x-frame-options': 'DENY', 'strict-transport-security': 'max-age=31536000',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()', 'referrer-policy': 'strict-origin-when-cross-origin' };
 const binCache = new Map();
 function assetBody(name, a) {
   if (!a.b64) return a.body;
@@ -1197,12 +1203,86 @@ function serveAsset(name, extraHeaders = {}) {
   const a = ASSETS[name];
   if (!a) return null;
   const cc = name.endsWith('.html') || name.endsWith('sw.js') || name.endsWith('.webmanifest') ? 'no-cache' : name.startsWith('icons/') ? 'public, max-age=86400' : 'public, max-age=300';
-  // No page here is meant to be framed (stops clickjacking of the DJ booth and planning page).
-  const sec = name.endsWith('.html') ? { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" } : {};
+  const sec = name.endsWith('.html') ? PAGE_HEADERS : {};
   return new Response(assetBody(name, a), { headers: { 'content-type': a.type, 'cache-control': cc, 'x-content-type-options': 'nosniff', ...sec, ...extraHeaders } });
 }
 const NO_EVENT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Song Requests</title><link rel="stylesheet" href="/app.css"></head>
 <body><div class="wrap"><header class="hero"><div class="ball">🪩</div><h1>Song Requests</h1><p class="sub">There's no event running right now.<br>If you're at a party, scan the QR code on your table to request songs.</p></header></div></body></html>`;
+
+// All routes. Called as `return await route(...)` from fetch, so a failing async route lands in fetch's catch
+// (a bare `return promise` inside try/catch would skip it and send Cloudflare's raw exception page).
+async function route(request, env, ctx, url, p, m) {
+    // ----- public pages -----
+    if (m === 'GET' || m === 'HEAD') {
+      if (p === '/') {
+        const ev = await activeEvent(env.DB);
+        if (ev) return Response.redirect(new URL(`/e/${ev.slug}`, url).toString(), 302);
+        return new Response(NO_EVENT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', ...PAGE_HEADERS } });
+      }
+      let mm;
+      if ((mm = p.match(/^\/e\/([a-z0-9-]+)$/))) return serveAsset('index.html');
+      if ((mm = p.match(/^\/e\/([a-z0-9-]+)\/card$/))) return serveAsset('card.html');
+      if ((mm = p.match(/^\/e\/([a-z0-9-]+)\/screen$/))) return serveAsset('screen.html');
+      if ((mm = p.match(/^\/p\/([a-f0-9]{32})$/))) return serveAsset('plan.html', { 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' });
+      if (p === '/card') return serveAsset('card.html');
+      if (p === '/dj') return serveAsset('dj.html', { 'x-robots-tag': 'noindex' });
+      if (p === '/dj/run') return serveAsset('run.html', { 'x-robots-tag': 'noindex' });
+    }
+
+    // ----- public API -----
+    if (p === '/api/library' && m === 'GET') return library(request, env, ctx);
+    if (p === '/api/active' && m === 'GET') {
+      const ev = await activeEvent(env.DB);
+      return ev ? json({ event: publicEvent(ev) }) : json({ error: 'No active event' }, 404);
+    }
+    let mm;
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)$/)) && m === 'GET') return guestEvent(request, env, ctx, mm[1]);
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/vote$/)) && m === 'POST') return vote(request, env, mm[1]);
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/blocked$/)) && m === 'GET') return guestBlocked(request, env, ctx, mm[1]);
+    if ((mm = p.match(/^\/api\/plan\/([^/]+)(\/[a-z]+)?$/))) {
+      if (!PLAN_RE.test(mm[1])) return json({ error: 'This planning link is not valid.' }, 404);
+      const ev = await env.DB.prepare('SELECT * FROM events WHERE plan_token = ?').bind(mm[1]).first();
+      if (!ev) return json({ error: 'This planning link is not valid (it may have been replaced by your DJ).' }, 404);
+      const sub = mm[2] || '';
+      if (sub === '' && m === 'GET') return planGet(env, ev);
+      if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
+      if (sub === '/genres' && m === 'GET') return json(await genresPayload(env, request.url));
+      if (m === 'POST' && ev.status !== 'active') return json({ error: 'This event is archived, so the lists are read-only.' }, 410);
+      if (sub === '/must' && m === 'POST') return planMust(request, env, ev);
+      if (sub === '/dnp' && m === 'POST') return planDnp(request, env, ev);
+      if (sub === '/notes' && m === 'POST') return planNotes(request, env, ev);
+      if (sub === '/moment' && m === 'POST') return planMoment(request, env, ev);
+      if (sub === '/settings' && m === 'POST') return planSettings(request, env, ev);
+      return json({ error: 'Not found' }, 404);
+    }
+
+    // ----- DJ API -----
+    if (p === '/api/dj/login' && m === 'POST') {
+      if (!env.DJ_PASSWORD) return json({ error: 'DJ password is not configured on the server.' }, 503);
+      if (env.LOGIN_LIMIT) {
+        const { success } = await env.LOGIN_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') || 'unknown' });
+        if (!success) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
+      }
+      const body = (await readJSON(request)) || {};
+      const ok = safeEqual(await hmacHex('cmp', String(body.password || '')), await hmacHex('cmp', env.DJ_PASSWORD));
+      if (!ok) return json({ error: 'Wrong password' }, 401);
+      return json({ token: await djToken(env, await djEpoch(env)) });
+    }
+    if (p.startsWith('/api/dj/')) {
+      const auth = await requireDJ(request, env);
+      if (auth.denied) return auth.denied;
+      const res = await djApi(request, env, p, m);
+      if (auth.renew && res.status < 400) res.headers.set('x-dj-token', auth.renew);
+      return res;
+    }
+    if (p.startsWith('/api/')) return json({ error: 'Not found' }, 404);
+
+    if (m === 'GET' || m === 'HEAD') {
+      const res = serveAsset(p.replace(/^\//, ''));
+      if (res && !p.endsWith('.html')) return res;
+    }
+    return new Response('Not found', { status: 404 });
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -1210,84 +1290,16 @@ export default {
     const p = url.pathname.replace(/\/+$/, '') || '/';
     const m = request.method;
     try {
-      // ----- public pages -----
-      if (m === 'GET' || m === 'HEAD') {
-        if (p === '/') {
-          const ev = await activeEvent(env.DB);
-          if (ev) return Response.redirect(new URL(`/e/${ev.slug}`, url).toString(), 302);
-          return new Response(NO_EVENT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
-        }
-        let mm;
-        if ((mm = p.match(/^\/e\/([a-z0-9-]+)$/))) return serveAsset('index.html');
-        if ((mm = p.match(/^\/e\/([a-z0-9-]+)\/card$/))) return serveAsset('card.html');
-        if ((mm = p.match(/^\/e\/([a-z0-9-]+)\/screen$/))) return serveAsset('screen.html');
-        if ((mm = p.match(/^\/p\/([a-f0-9]{32})$/))) return serveAsset('plan.html', { 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' });
-        if (p === '/card') return serveAsset('card.html');
-        if (p === '/dj') return serveAsset('dj.html', { 'x-robots-tag': 'noindex' });
-        if (p === '/dj/run') return serveAsset('run.html', { 'x-robots-tag': 'noindex' });
-      }
-
-      // ----- public API -----
-      if (p === '/api/library' && m === 'GET') return library(request, env, ctx);
-      if (p === '/api/active' && m === 'GET') {
-        const ev = await activeEvent(env.DB);
-        return ev ? json({ event: publicEvent(ev) }) : json({ error: 'No active event' }, 404);
-      }
-      let mm;
-      if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)$/)) && m === 'GET') return guestEvent(request, env, ctx, mm[1]);
-      if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/vote$/)) && m === 'POST') return vote(request, env, mm[1]);
-      if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/blocked$/)) && m === 'GET') return guestBlocked(request, env, ctx, mm[1]);
-      if ((mm = p.match(/^\/api\/plan\/([^/]+)(\/[a-z]+)?$/))) {
-        if (!PLAN_RE.test(mm[1])) return json({ error: 'This planning link is not valid.' }, 404);
-        const ev = await env.DB.prepare('SELECT * FROM events WHERE plan_token = ?').bind(mm[1]).first();
-        if (!ev) return json({ error: 'This planning link is not valid (it may have been replaced by your DJ).' }, 404);
-        const sub = mm[2] || '';
-        if (sub === '' && m === 'GET') return planGet(env, ev);
-        if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
-        if (sub === '/genres' && m === 'GET') return json(await genresPayload(env, request.url));
-        if (m === 'POST' && ev.status !== 'active') return json({ error: 'This event is archived, so the lists are read-only.' }, 410);
-        if (sub === '/must' && m === 'POST') return planMust(request, env, ev);
-        if (sub === '/dnp' && m === 'POST') return planDnp(request, env, ev);
-        if (sub === '/notes' && m === 'POST') return planNotes(request, env, ev);
-        if (sub === '/moment' && m === 'POST') return planMoment(request, env, ev);
-        if (sub === '/settings' && m === 'POST') return planSettings(request, env, ev);
-        return json({ error: 'Not found' }, 404);
-      }
-
-      // ----- DJ API -----
-      if (p === '/api/dj/login' && m === 'POST') {
-        if (!env.DJ_PASSWORD) return json({ error: 'DJ password is not configured on the server.' }, 503);
-        if (env.LOGIN_LIMIT) {
-          const { success } = await env.LOGIN_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') || 'unknown' });
-          if (!success) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
-        }
-        const body = (await readJSON(request)) || {};
-        const ok = safeEqual(await hmacHex('cmp', String(body.password || '')), await hmacHex('cmp', env.DJ_PASSWORD));
-        if (!ok) return json({ error: 'Wrong password' }, 401);
-        return json({ token: await djToken(env, await djEpoch(env)) });
-      }
-      if (p.startsWith('/api/dj/')) {
-        const auth = await requireDJ(request, env);
-        if (auth.denied) return auth.denied;
-        const res = await djApi(request, env, p, m);
-        if (auth.renew && res.status < 400) res.headers.set('x-dj-token', auth.renew);
-        return res;
-      }
-      if (p.startsWith('/api/')) return json({ error: 'Not found' }, 404);
-
-      if (m === 'GET' || m === 'HEAD') {
-        const res = serveAsset(p.replace(/^\//, ''));
-        if (res && !p.endsWith('.html')) return res;
-      }
-      return new Response('Not found', { status: 404 });
+      return await route(request, env, ctx, url, p, m);
     } catch (err) {
       console.error(err);
+      await recordError(env, `${m} ${p}`, err); // never throws
       return json({ error: 'Server error' }, 500);
     }
   },
-  // Daily cron (wrangler.toml [triggers]): close events that are over.
+  // Daily cron (wrangler.toml [triggers]): close events that are over, and drop guest data that's no longer needed.
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(autoArchive(env));
+    ctx.waitUntil(autoArchive(env).then(() => forgetGuests(env)).catch((err) => { console.error(err); return recordError(env, 'daily cron', err); }));
   },
 };
 
@@ -1299,13 +1311,53 @@ async function autoArchive(env) {
   if (r.meta.changes) console.log(`auto-archived ${r.meta.changes} event(s)`);
 }
 
+// Server errors are counted in meta (err_count, err_first_at, err_last_at, err_last) and shown to the DJ in the
+// booth until dismissed, so a broken night doesn't go unnoticed. Errors Cloudflare stops before the Worker's
+// code (e.g. a limit exceeded) aren't counted here; Workers Logs has those.
+async function recordError(env, where, err) {
+  try {
+    const now = String(Date.now());
+    const msg = `${where}: ${String((err && err.message) || err)}`.replace(/[\u0000-\u001f]/g, ' ').slice(0, 300);
+    const db = env.DB;
+    await db.batch([
+      db.prepare(`INSERT INTO meta (key, value) VALUES ('err_count', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1`),
+      db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('err_first_at', ?)`).bind(now),
+      db.prepare(`INSERT INTO meta (key, value) VALUES ('err_last_at', ?1), ('err_last', ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(now, msg),
+    ]);
+  } catch {} // the database itself may be what failed
+}
+async function serverErrors(env) {
+  const { results } = await env.DB.prepare(`SELECT key, value FROM meta WHERE key IN ('err_count', 'err_first_at', 'err_last_at', 'err_last')`).all();
+  const m = Object.fromEntries(results.map((r) => [r.key, r.value]));
+  return m.err_count ? { count: Number(m.err_count), first_at: Number(m.err_first_at || 0), last_at: Number(m.err_last_at || 0), last: m.err_last || '' } : null;
+}
+
+// Guest data retention. IP addresses only serve the spam limits (10-minute window), so they're cleared after
+// IP_KEEP_DAYS. Guest names and notes are cleared GUEST_KEEP_DAYS after the event date; the requests, vote
+// counts and played history stay. The phone's random device id is kept (it isn't personal, and it stops a
+// phone voting twice).
+const IP_KEEP_DAYS = 30;
+const GUEST_KEEP_DAYS = 365;
+async function forgetGuests(env, now = Date.now()) {
+  const db = env.DB;
+  const [ips, names] = await db.batch([
+    db.prepare(`UPDATE votes SET ip = '' WHERE ip <> '' AND created_at < ?`).bind(now - IP_KEEP_DAYS * 86400000),
+    db.prepare(`UPDATE votes SET name = '', note = '' WHERE (name <> '' OR note <> '') AND event_id IN (SELECT id FROM events WHERE event_date < ?)`).bind(todayISO(-GUEST_KEEP_DAYS)),
+  ]);
+  if (ips.meta.changes || names.meta.changes) console.log(`retention: cleared ${ips.meta.changes} IP(s), ${names.meta.changes} guest name/note row(s)`);
+}
+
 async function djApi(request, env, p, m) {
   let mm;
   if (p === '/api/dj/logout-all' && m === 'POST') {
     await setMeta(env.DB, { dj_epoch: Date.now() });
     return json({ ok: true });
   }
-  if (p === '/api/dj/events' && m === 'GET') return json(await djEvents(env));
+  if (p === '/api/dj/events' && m === 'GET') return json({ ...(await djEvents(env)), errors: await serverErrors(env) });
+  if (p === '/api/dj/errors/clear' && m === 'POST') {
+    await env.DB.prepare(`DELETE FROM meta WHERE key IN ('err_count', 'err_first_at', 'err_last_at', 'err_last')`).run();
+    return json({ ok: true });
+  }
   if (p === '/api/dj/events' && m === 'POST') return createEvent(request, env);
   if (p === '/api/dj/library' && m === 'GET') return json(await libraryStatus(env));
   if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);

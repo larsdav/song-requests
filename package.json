@@ -20,5 +20,9 @@
     "qrcode-generator": "^2.0.4",
     "wrangler": "^4.151.0"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "undici": "7.30.1",
+    "sharp": "0.35.5"
+  }
 }

@@ -20,6 +20,9 @@ Runs entirely on Cloudflare's **free tier**: one Worker (pages + API) and one D1
 - **Requests and votes are per event.** Primary keys `(event_id, song_key)` and `(event_id, song_key, device)` enforce one vote per song per phone. Requesting an already-requested song counts as an upvote. Notes are stored on the vote, stripped of `<>`/control characters, capped at 120 chars, escaped when shown, and only visible to the DJ (and in the CSV).
 - **Requests added by the DJ:** Queue → **➕ Add a request** searches the library and adds a song (or one more vote) for a guest who asked in person, under their name or "DJ". Pause, request times and spam limits don't apply; Do Not Play does. `POST /api/dj/events/<id>/request`.
 - **Must Play on the night:** queue rows show ⭐ Must Play / 🙂 Nice to Play tags. In the Couple tab the DJ ticks list songs as played (`must_play.played_at`); a list song whose request was marked Playing or Played counts by itself. On the event day (and the night after) the queue shows "⭐ N Must Play songs not played yet" until they're all done.
+- **Guest data retention:** the daily cron clears guest IP addresses after 30 days (they only serve the spam limits) and guest names and notes a year after the event date (`forgetGuests`). Requests, vote counts and the played history stay. The name page tells guests this.
+- **Server errors:** an unhandled error is logged (Workers Logs) and counted in `meta` (`err_count`, `err_last`, …); the DJ booth shows "⚠️ N server errors … Latest: …" until **Dismiss**. Errors Cloudflare stops before the Worker runs (limits exceeded) only show in Workers Logs.
+- **Security headers:** every page sends a Content Security Policy with `script-src 'self'` (no page has inline script or `on…=` handlers; a test enforces it), `frame-ancestors 'none'`, HSTS and a Permissions-Policy.
 - **Past dates:** saving an event with a date in the past asks first, since the nightly auto-archive would close it 2 days later.
 - **Do Not Play is per event.** Blocked songs are hidden from that event's guest search and rejected by the server (HTTP 403). Blocking a song that's already queued marks it skipped.
 - **One shared library, grouped by song.** Every file has a stable key (hash of normalized title + artist) and a **group key** (see *Song versions* below). Requests, votes, Do Not Play and Must Play all use the group key, so they survive re-uploads and votes never split across versions. `/api/library` returns the whole library as one JSON, cached at the edge per version with an ETag. Phones search it in memory, so D1 isn't hit per keystroke.
@@ -118,6 +121,9 @@ scripts/build.mjs           inlines public/ into src/assets.gen.js (generated, g
 scripts/import-songs.mjs    CLI library uploader
 data/sample-songs.txt       SAMPLE library
 ```
+
+## Continuous integration
+`.github/workflows/test.yml` runs `npm ci && npm test` on every push and pull request. Deploys stay manual. `package.json` pins `miniflare` 4 for the tests (wrangler 4.151 bundles the Miniflare 5 beta, whose options changed) and overrides `undici` / `sharp` to patched versions (dev tools only; nothing ships in the Worker).
 
 ## Known limits
 - The Venmo link opens the profile; Venmo links can't prefill an amount.

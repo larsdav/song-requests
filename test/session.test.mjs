@@ -106,3 +106,55 @@ test('a library upload skips queued requests that a genre rule now covers, and b
   assert.equal(await st(keep), 'queue');
   assert.ok((await db.prepare('SELECT rev FROM events WHERE id = ?').bind(ev.id).first()).rev > rev);
 });
+
+test('daily cron clears IPs after 30 days and guest names / notes a year after the event', async () => {
+  const token = await login();
+  await upload(token, [['Keep Song', 'Keep Artist']]);
+  const mk = async (name, date) => (await req('/api/dj/events', { method: 'POST', body: { name, date }, token })).j.event.id;
+  const old = await mk('Long Ago', '2099-01-01'); const recent = await mk('Last Month', '2099-01-02');
+  const yearAgo = new Date(Date.now() - 400 * DAY).toISOString().slice(0, 10);
+  const monthAgo = new Date(Date.now() - 40 * DAY).toISOString().slice(0, 10);
+  await db.prepare('UPDATE events SET event_date = ? WHERE id = ?').bind(yearAgo, old).run();
+  await db.prepare('UPDATE events SET event_date = ? WHERE id = ?').bind(monthAgo, recent).run();
+  const ins = db.prepare(`INSERT INTO votes (event_id, song_key, device, ip, note, created_at, name) VALUES (?, 'k1', ?, ?, ?, ?, ?)`);
+  await db.batch([
+    ins.bind(old, 'ret-device-0000001', '198.51.100.1', 'play it loud', Date.now() - 400 * DAY, 'Sarah'),
+    ins.bind(recent, 'ret-device-0000002', '198.51.100.2', 'for grandma', Date.now() - 40 * DAY, 'Mia'),
+    ins.bind(recent, 'ret-device-0000003', '198.51.100.3', '', Date.now() - DAY, 'Leo'),
+  ]);
+  await (await mf.getWorker()).scheduled({ cron: '0 10 * * *' });
+  const { results } = await db.prepare(`SELECT device, ip, name, note FROM votes WHERE device LIKE 'ret-%' ORDER BY device`).all();
+  assert.deepEqual(results.map((r) => [r.ip, r.name, r.note]), [['', '', ''], ['', 'Mia', 'for grandma'], ['198.51.100.3', 'Leo', '']]);
+});
+
+test('pages send a strict script policy, and no page has inline script or handlers it would block', async () => {
+  for (const f of ['index.html', 'dj.html', 'plan.html', 'screen.html', 'card.html', 'run.html']) {
+    const html = readFileSync(join(root, 'public', f), 'utf8');
+    assert.ok(!/<script(?![^>]*\ssrc=)[^>]*>/i.test(html), `${f}: inline <script>`);
+    assert.ok(!/\son[a-z]+\s*=/i.test(html), `${f}: inline event handler`);
+  }
+  for (const path of ['/', '/dj', '/dj/run', '/e/any-event', '/e/any-event/card', '/e/any-event/screen', `/p/${'a'.repeat(32)}`]) {
+    const r = await mf.dispatchFetch(BASE + path, { redirect: 'manual' });
+    if (r.status === 302) continue; // "/" redirects when an event is active
+    const csp = r.headers.get('content-security-policy') || '';
+    assert.match(csp, /script-src 'self'(;|$)/, path);
+    assert.match(csp, /frame-ancestors 'none'/, path);
+    assert.ok(r.headers.get('strict-transport-security'), path);
+  }
+});
+
+test('server errors are counted and shown to the DJ until dismissed', async () => {
+  const token = await login();
+  assert.equal((await req('/api/dj/events', { token })).j.errors, null);
+  // Point the library at a table that doesn't exist, so /api/library throws.
+  const meta = await db.prepare(`SELECT key, value FROM meta WHERE key IN ('library_table', 'library_version')`).all();
+  await db.prepare(`UPDATE meta SET value = CASE key WHEN 'library_table' THEN 'songs_1000000000' ELSE 'broken-1' END WHERE key IN ('library_table', 'library_version')`).run();
+  for (let i = 0; i < 2; i++) assert.equal((await req('/api/library')).status, 500);
+  for (const r of meta.results) await db.prepare('UPDATE meta SET value = ? WHERE key = ?').bind(r.value, r.key).run();
+  const { errors } = (await req('/api/dj/events', { token })).j;
+  assert.equal(errors.count, 2);
+  assert.match(errors.last, /^GET \/api\/library: .*songs_1000000000/);
+  assert.equal((await req('/api/dj/errors/clear', { method: 'POST', body: {}, token })).status, 200);
+  assert.equal((await req('/api/dj/events', { token })).j.errors, null);
+  assert.equal((await req('/api/library')).status, 200);
+});

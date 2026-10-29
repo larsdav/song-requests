@@ -13,3 +13,4 @@ data/*
 library*.json
 tracks*.json
 lib-import/
+src/assets.gen.js.*.tmp
