@@ -122,3 +122,22 @@ h2 .count.full{background:var(--pink);color:#fff}
 .who b{color:var(--text)}
 .linkbtn{background:none;color:var(--gold);text-decoration:underline;padding:4px 2px;font-size:14px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+/* ---- "your song is playing" alert (guest page) ---- */
+.mine-hint{color:var(--muted);font-size:13px;margin:-4px 0 10px}
+.play-alert{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px 16px calc(24px + env(safe-area-inset-bottom));
+  background:radial-gradient(circle at 50% 28%,rgba(245,198,107,.45),transparent 60%),linear-gradient(160deg,#ff6fae,#7c4dff 55%,#140f24);opacity:0;pointer-events:none;transition:opacity .25s}
+.play-alert.open{opacity:1;pointer-events:auto}
+.pa-card{text-align:center;max-width:440px;width:100%}
+.play-alert.open .pa-card{animation:pa-pop .5s cubic-bezier(.2,1.4,.4,1)}
+.pa-eq{display:flex;justify-content:center;align-items:flex-end;gap:7px;height:72px;margin-bottom:20px}
+.pa-eq i{width:12px;background:#fff;border-radius:4px;animation:pa-eq .9s ease-in-out infinite}
+.pa-eq i:nth-child(2){animation-delay:-.2s}.pa-eq i:nth-child(3){animation-delay:-.45s}.pa-eq i:nth-child(4){animation-delay:-.65s}.pa-eq i:nth-child(5){animation-delay:-.3s}
+.pa-label{margin:0;color:#fff;font-size:clamp(30px,10vw,46px);font-weight:900;line-height:1.05;text-transform:uppercase;letter-spacing:.5px;text-shadow:0 4px 24px rgba(0,0,0,.35)}
+.pa-title{margin:20px 0 4px;color:#fff;font-size:clamp(22px,6.5vw,30px);font-weight:800;overflow-wrap:anywhere}
+.pa-artist{margin:0;color:rgba(255,255,255,.88);font-size:18px;overflow-wrap:anywhere}
+.pa-go{margin-top:30px;font:inherit;font-weight:900;font-size:20px;padding:16px 30px;min-height:56px;border:0;border-radius:999px;background:#fff;color:#2a1050;box-shadow:0 10px 30px rgba(0,0,0,.3);cursor:pointer;animation:pa-pulse 1.4s ease-in-out infinite}
+@keyframes pa-eq{0%,100%{height:14px}50%{height:72px}}
+@keyframes pa-pulse{50%{transform:scale(1.06)}}
+@keyframes pa-pop{from{transform:scale(.7);opacity:0}}
+@media (prefers-reduced-motion:reduce){.pa-eq i{animation:none;height:44px}.pa-go,.play-alert.open .pa-card{animation:none}}

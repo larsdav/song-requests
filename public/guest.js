@@ -38,8 +38,12 @@ import { createLive } from '/lib/live.js';
   let doneByKey = new Map(); // key -> {status, title, artist}
   let skew = 0;              // server clock - device clock
   let winTimer = null;
+  // key -> last status we told this guest about. localStorage (not per tab), so a guest who closed the tab and
+  // comes back still hears that their song played while they were away.
   const seenKey = 'sr_seen_' + slug;
-  const seen = JSON.parse(sessionStorage.getItem(seenKey) || '{}'); // key -> last status we told this guest about
+  const seen = (() => { try { return JSON.parse(localStorage.getItem(seenKey) || sessionStorage.getItem(seenKey) || '{}'); } catch { return {}; } })();
+  let alertKey = null; // song shown in the full-screen "your song is playing" alert, while it's open
+  let pageTitle = document.title;
 
   function toast(msg, err) {
     const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
@@ -52,7 +56,8 @@ import { createLive } from '/lib/live.js';
     event = e;
     const shown = e.display_name || e.name;
     $('eventName').textContent = shown; // all event text via textContent (never HTML)
-    document.title = `Request a Song · ${shown}`;
+    pageTitle = `Request a Song · ${shown}`;
+    if (!alertKey) document.title = pageTitle;
     $('welcome').textContent = e.welcome || '';
     $('welcome').hidden = !e.welcome;
     $('hashtag').textContent = e.hashtag ? `📸 ${e.hashtag}` : '';
@@ -221,21 +226,70 @@ import { createLive } from '/lib/live.js';
     items.sort((a, b) => a.order - b.order || a.rank - b.rank);
     $('mineSec').hidden = !items.length;
     $('mineCount').textContent = String(items.length);
+    $('mineHint').hidden = !items.some((x) => x.st === 'queue');
     $('mine').innerHTML = items.map((x) => `<li class="item" data-status="${x.st}"><div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div>
       <span class="badge ${x.st}">${x.st === 'queue' ? `Queued · #${x.rank}` : BADGE[x.st]}</span></li>`).join('');
-    // Gentle heads-up when one of this guest's songs starts playing (once per song).
+    // One of this guest's songs started playing: full-screen alert + fanfare + buzz (once per song). A song
+    // that went from queued to played while the page was closed or asleep gets a gentler "you missed it".
+    let missed = null;
     for (const x of items) {
-      if (x.st === 'playing' && seen[x.k] !== 'playing') { toast(`🎶 Your request “${x.title}” is playing now!`); if (navigator.vibrate) navigator.vibrate(120); }
+      if (x.st === 'playing' && seen[x.k] !== 'playing') showPlaying(x);
+      else if (x.st === 'played' && seen[x.k] === 'queue' && x.k !== alertKey) missed = x;
       seen[x.k] = x.st;
     }
-    sessionStorage.setItem(seenKey, JSON.stringify(seen));
+    if (missed) toast(`🎶 “${missed.title}” played while you were away!`);
+    if (alertKey && statusOf(alertKey) !== 'playing') $('paLabel').textContent = '🎉 Your song just played!';
+    try { localStorage.setItem(seenKey, JSON.stringify(seen)); } catch {}
   }
+
+  // ---------- "your song is playing" alert ----------
+  // Stays up until tapped. The chime needs audio unlocked by an earlier tap (browser autoplay rules); guests
+  // always tap to request, so it's ready by the time their song comes up. iPhones on silent stay silent and
+  // can't vibrate from a web page; the screen alert still shows.
+  let audioCtx = null;
+  function unlockAudio() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!audioCtx && AC) audioCtx = new AC();
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    } catch {}
+  }
+  document.addEventListener('pointerdown', unlockAudio, { passive: true, capture: true });
+  function fanfare() {
+    if (!audioCtx) return;
+    try {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const t = audioCtx.currentTime + 0.05;
+      // C-E-G-high C, the last note held.
+      [[523.25, 0, 0.18], [659.25, 0.15, 0.18], [783.99, 0.3, 0.18], [1046.5, 0.45, 0.7]].forEach(([f, d, len]) => {
+        const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
+        o.type = 'triangle'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.4, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + len);
+        o.connect(g).connect(audioCtx.destination); o.start(t + d); o.stop(t + d + len + 0.05);
+      });
+    } catch {}
+  }
+  function showPlaying(x) {
+    alertKey = x.k;
+    $('paLabel').textContent = 'Your song is playing!';
+    $('paTitle').textContent = x.title;
+    $('paArtist').textContent = x.artist;
+    close('reqSheet'); close('tipSheet');
+    open('playAlert');
+    document.title = '🎶 Your song is playing!';
+    fanfare();
+    if (navigator.vibrate) { try { navigator.vibrate([250, 120, 250, 120, 500]); } catch {} }
+    setTimeout(() => $('paOk').focus(), 60);
+  }
+  function hidePlaying() { close('playAlert'); alertKey = null; document.title = pageTitle; }
+  $('paOk').onclick = hidePlaying;
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && alertKey) hidePlaying(); });
   function render() { renderNow(); renderResults(); renderMine(); renderRequests(); }
 
   // Resolves { ok: false } on a network error, 429 or 5xx so the poller backs off (15 -> 30 -> 60 -> 120 s).
   async function loadEvent() {
     try {
-      const r = await fetch('/api/e/' + slug);
+      const r = await fetch('/api/e/' + slug + (live.rev ? '?min=' + live.rev : ''));
       if (r.status === 404) { $('closed').hidden = false; $('closed').textContent = "Hmm, we couldn't find this event. Check the link on your table card."; $('main').hidden = true; return {}; }
       if (!r.ok) return { ok: false };
       const data = await r.json();

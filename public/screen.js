@@ -33,7 +33,11 @@ import { createLive } from '/lib/live.js';
 
   async function load() {
     try {
-      const r = await fetch('/api/e/' + slug + (rev !== null ? '?rev=' + rev : ''), { cache: 'no-store' });
+      const q = new URLSearchParams();
+      if (rev !== null) q.set('rev', rev);
+      if (live.rev) q.set('min', live.rev); // after a nudge: never accept a cached copy older than it
+      const qs = q.toString(); // (URLSearchParams.size is too new for older iPhones)
+      const r = await fetch('/api/e/' + slug + (qs ? '?' + qs : ''), { cache: 'no-store' });
       if (r.status === 404) { rev = null; $('closed').hidden = false; $('closed').textContent = 'Event not found. Check the link in the DJ Booth.'; return {}; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();

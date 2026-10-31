@@ -57,6 +57,7 @@
 
     <section id="mineSec" hidden>
       <h2>🎧 Your requests <span class="count" id="mineCount"></span></h2>
+      <p class="mine-hint" id="mineHint" hidden>📱 Keep this page open and your screen will light up when your song plays. Sound on for a little fanfare 🎺</p>
       <ul class="list" id="mine"></ul>
     </section>
 
@@ -71,6 +72,17 @@
     <a class="venmo" href="https://venmo.com/u/thedavidlarsen" target="_blank" rel="noopener">Tip the DJ <small>@thedavidlarsen</small></a>
   </div>
   <footer>One vote per song per phone · Played songs drop off the list</footer>
+</div>
+
+<!-- "your song is playing" alert: full screen, stays until tapped -->
+<div class="play-alert" id="playAlert" aria-hidden="true">
+  <div class="pa-card" role="alertdialog" aria-modal="true" aria-labelledby="paLabel" aria-describedby="paTitle">
+    <div class="pa-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <p class="pa-label" id="paLabel">Your song is playing!</p>
+    <p class="pa-title" id="paTitle"></p>
+    <p class="pa-artist" id="paArtist"></p>
+    <button type="button" class="pa-go" id="paOk">💃 To the dance floor!</button>
+  </div>
 </div>
 
 <!-- request sheet -->

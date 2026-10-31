@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
-import { Miniflare } from 'miniflare';
+import { Miniflare, Response as MfResponse } from 'miniflare';
 import { groupKey } from '../public/lib/songs.js';
 import { createLive, LIVE } from '../public/lib/live.js';
 
@@ -112,6 +112,28 @@ test('a guest vote, DJ actions and couple edits nudge every socket of that event
   for (const c of [a, b, o]) c.ws.close();
 });
 
+test('nudges carry the new rev, and ?min= skips an edge-cached copy older than it', async () => {
+  const ev = await newEvent('Live Min');
+  const sock = await connect(ev.slug);
+  assert.equal((await vote(ev.slug, 0, 7)).status, 200);
+  await settle();
+  const msg = JSON.parse(sock.got.find((m) => m.includes('changed')));
+  const rev = (await db.prepare('SELECT rev FROM events WHERE id = ?').bind(ev.id).first()).rev;
+  assert.equal(msg.rev, rev, 'nudge carries the rev after the write');
+  // Simulate the race: a guest read that cached the pre-write payload just after the write purged the cache.
+  const caches = await mf.getCaches();
+  const stale = JSON.stringify({ event: {}, rev: rev - 1, requests: [], dnp: [], done: [], playing: null });
+  await caches.default.put(`${BASE}/__evcache/${ev.slug}`, new MfResponse(stale, { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=60', 'x-rev': String(rev - 1) } }));
+  assert.equal((await req(`/api/e/${ev.slug}`)).j.rev, rev - 1, 'without ?min the cached copy is served (as before)');
+  const fresh = await req(`/api/e/${ev.slug}?min=${rev}`);
+  assert.equal(fresh.j.rev, rev, '?min=<rev> reads D1 instead'); assert.equal(fresh.j.requests.length, 1);
+  // Big screen: ?rev=<old> with a stale cache at that same old rev must not answer "unchanged".
+  await caches.default.put(`${BASE}/__evcache/${ev.slug}`, new MfResponse(stale, { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=60', 'x-rev': String(rev - 1) } }));
+  const scr = await req(`/api/e/${ev.slug}?rev=${rev - 1}&min=${rev}`);
+  assert.equal(scr.j.unchanged, undefined); assert.equal(scr.j.rev, rev);
+  sock.ws.close();
+});
+
 test('a library upload nudges every active event', async () => {
   const e1 = await newEvent('Lib One'), e2 = await newEvent('Lib Two');
   const s1 = await connect(e1.slug), s2 = await connect(e2.slug);
@@ -169,9 +191,10 @@ test('live.js: connects, debounces a burst of nudges into one refresh, reconnect
   await env.advance(0);
   assert.equal(env.sockets[0].url, 'wss://sr.test/api/e/party/live');
   assert.equal(live.connected, true); assert.deepEqual(states, [true]);
-  for (let i = 0; i < 5; i++) env.sockets[0].msg('{"t":"changed"}');
+  for (let i = 0; i < 5; i++) env.sockets[0].msg(JSON.stringify({ t: 'changed', rev: [7, 9, 8, 9, 6][i] }));
   await env.advance(100);
   assert.equal(changes, 1, 'one refresh per burst');
+  assert.equal(live.rev, 9, 'highest announced rev, for ?min=');
   await env.advance(LIVE.ping);
   assert.ok(env.sockets[0].sent.includes('ping'), 'keep-alive ping');
   env.sockets[0].drop();

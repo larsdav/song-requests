@@ -230,8 +230,14 @@ const bumpAllRevs = (db) => db.prepare('UPDATE events SET rev = rev + 1');
 // pages fall back to polling.
 const LIVE_MAX_SOCKETS = 3000; // per event; a huge wedding is a few hundred phones plus the booth and screen
 const liveStub = (env, eventId) => env.LIVE.get(env.LIVE.idFromName(`event:${eventId}`));
+// The nudge carries the event's new rev; pages fetch with ?min=<rev> so a stale edge-cached copy (a guest read
+// that finished caching just after this write purged the cache) is skipped instead of shown.
 async function sendLive(env, eventId) {
-  try { const r = await liveStub(env, eventId).fetch('https://live.internal/notify', { method: 'POST' }); await r.arrayBuffer(); } catch (err) { console.error('live notify', err); }
+  try {
+    const row = await env.DB.prepare('SELECT rev FROM events WHERE id = ?').bind(eventId).first();
+    const r = await liveStub(env, eventId).fetch(`https://live.internal/notify?rev=${Number((row && row.rev) || 0)}`, { method: 'POST' });
+    await r.arrayBuffer();
+  } catch (err) { console.error('live notify', err); }
 }
 // Runs after the response is sent (ctx.waitUntil), so a slow notify never delays the write's reply.
 function notifyLive(env, ctx, eventId) {
@@ -338,7 +344,10 @@ const ruleLabel = (r) => `${RULE_KIND_LABEL[r.kind] || 'Genre'}: ${r.label}`;
 async function guestEvent(request, env, ctx, slug) {
   const cacheKey = evCacheKey(request.url, slug);
   const since = sinceRev(request.url);
-  const hit = await caches.default.match(cacheKey);
+  // ?min=<rev> (sent after a live nudge): a cached copy older than that is stale, so read D1 instead.
+  const min = Number(new URL(request.url).searchParams.get('min'));
+  let hit = await caches.default.match(cacheKey);
+  if (hit && min > 0 && !(Number(hit.headers.get('x-rev')) >= min)) hit = null;
   if (hit) {
     const hitRev = Number(hit.headers.get('x-rev'));
     if (since === null || !hit.headers.has('x-rev') || hitRev > since) return new Response(hit.body, hit);
@@ -1459,7 +1468,8 @@ export class EventLive {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/notify' && request.method === 'POST') {
-      const msg = JSON.stringify({ t: 'changed', at: Date.now() });
+      const rev = Number(url.searchParams.get('rev'));
+      const msg = JSON.stringify({ t: 'changed', rev: Number.isFinite(rev) ? rev : undefined, at: Date.now() });
       let sent = 0;
       for (const ws of this.state.getWebSockets()) { try { ws.send(msg); sent++; } catch {} }
       return new Response(JSON.stringify({ sent }), { headers: { 'content-type': 'application/json' } });
