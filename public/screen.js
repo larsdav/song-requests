@@ -1,6 +1,7 @@
 // Big-screen "Up Next" board. Public data only (no notes, no DJ controls). Polls the same cached payload as guests.
 // Loaded as a module (screen.html) for the shared adaptive poller.
 import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
+import { createLive } from '/lib/live.js';
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -89,8 +90,10 @@ import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
   // Keep the TV awake while this tab is visible.
   let lock = null;
   async function wake() { try { if ('wakeLock' in navigator && !document.hidden) lock = await navigator.wakeLock.request('screen'); } catch {} }
-  // 10 s; 20 s after 3 unchanged polls in a row; 30 s after 10 min with no change; any change -> 10 s again.
-  const poller = createPoller({ run: load, interval: screenInterval, jitter: SCREEN_POLL.jitter });
+  // Live socket (public/lib/live.js): every change shows within about a second; polling is a 60 s safety net.
+  // Without a socket: 5 s; 10 s after 3 unchanged polls in a row; 20 s after 10 min with no change.
+  const live = createLive({ onChange: () => poller.refresh(), onState: (on) => { if (!on) poller.reschedule(); }, debounce: [100, 600] });
+  const poller = createPoller({ run: load, interval: screenInterval, jitter: SCREEN_POLL.jitter, isLive: () => live.connected });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { wake(); poller.poke(); } });
   wake();
 
@@ -100,6 +103,7 @@ import { createPoller, screenInterval, SCREEN_POLL } from '/lib/poll.js';
   fs.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
   if (!document.documentElement.requestFullscreen) fs.hidden = true;
 
+  live.setSlug(slug);
   poller.start();
   setInterval(clock, 15000);
 })();

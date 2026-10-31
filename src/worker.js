@@ -13,6 +13,8 @@ const PLAN_MAX_ITEMS = 150;
 const MUST_LIMIT_DEFAULT = 25;
 const HASHTAG_RE = /^#[\p{L}\p{N}_]{1,40}$/u;
 const WELCOME_MAX = 140;
+const LIB_CHUNK_MAX = 2500;
+const REGROUP_INPLACE_MAX = 50_000;
 // Round 1-3 stored six free-text boxes in events.plan_notes; Round 4 stores {v:2, moments, other}.
 // Old notes are converted on read (readPlan), so nothing typed before is lost.
 const LEGACY_NOTES = { first_dance: 'first_dance', entrance: 'couple_entrance', cake: 'cake', last_dance: 'last_song', parent_dances: 'father_daughter' };
@@ -217,6 +219,40 @@ async function purgeEvent(url, slug) { try { await caches.default.delete(evCache
 const bumpRev = (db, eventId) => db.prepare('UPDATE events SET rev = rev + 1 WHERE id = ?').bind(eventId);
 // A library upload or regroup changes every event's DJ data (track info, grouped keys).
 const bumpAllRevs = (db) => db.prepare('UPDATE events SET rev = rev + 1');
+
+// ---------- live updates (Durable Object per event, EventLive below) ----------
+// Guest phones, the big screen and the DJ booth hold a WebSocket to /api/e/<slug>/live. After every
+// successful write (2xx; rejected writes don't bump rev) the Worker tells that event's Durable Object, which
+// sends {"t":"changed"} to every socket; the pages then fetch exactly what they already poll for. The socket
+// carries no event data (rev is already public via /api/e/<slug>?rev=), so it needs no auth, and the
+// Durable Object is keyed by event id so renaming an event's link doesn't strand anyone. Without the LIVE
+// binding (older wrangler.toml, or the tests that don't set it) every helper here is a no-op and the
+// pages fall back to polling.
+const LIVE_MAX_SOCKETS = 3000; // per event; a huge wedding is a few hundred phones plus the booth and screen
+const liveStub = (env, eventId) => env.LIVE.get(env.LIVE.idFromName(`event:${eventId}`));
+async function sendLive(env, eventId) {
+  try { const r = await liveStub(env, eventId).fetch('https://live.internal/notify', { method: 'POST' }); await r.arrayBuffer(); } catch (err) { console.error('live notify', err); }
+}
+// Runs after the response is sent (ctx.waitUntil), so a slow notify never delays the write's reply.
+function notifyLive(env, ctx, eventId) {
+  if (env.LIVE && ctx && eventId) ctx.waitUntil(sendLive(env, eventId));
+}
+// Library upload / regroup: every active event's DJ data changed.
+function notifyAllLive(env, ctx) {
+  if (!env.LIVE || !ctx) return;
+  ctx.waitUntil(env.DB.prepare(`SELECT id FROM events WHERE status = 'active'`).all()
+    .then(({ results }) => Promise.all(results.map((r) => sendLive(env, r.id)))).catch((err) => console.error('live notify', err)));
+}
+async function liveConnect(request, env, url, slug) {
+  if (!env.LIVE) return json({ error: 'Live updates are not enabled' }, 501);
+  if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return json({ error: 'Expected a WebSocket upgrade' }, 426);
+  // Browsers always send Origin on a WebSocket; refuse other sites opening sockets to this one.
+  const origin = request.headers.get('origin');
+  if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: 'Forbidden' }, 403); } catch { return json({ error: 'Forbidden' }, 403); } }
+  const ev = await env.DB.prepare('SELECT id FROM events WHERE slug = ?').bind(slug).first();
+  if (!ev) return json({ error: 'Event not found' }, 404);
+  return liveStub(env, ev.id).fetch(request);
+}
 // "?rev=12" -> 12; missing or malformed -> null (= send the full payload).
 function sinceRev(url) {
   const v = new URL(url).searchParams.get('rev');
@@ -240,8 +276,8 @@ async function library(request, env, ctx) {
     // key is left out (it is ~40% of the download) because groupKey(title, artist) recomputes it exactly.
     let songs, count = 0;
     if (t && libGrouped(meta)) {
-      // Grouped and serialized inside D1, so a 35k-song library costs the Worker almost no CPU (free plan:
-      // 10 ms). Split by group-key range to keep each result string well under D1's 2 MB value limit.
+      // Grouped and serialized inside D1, so a 35k-song library costs the Worker almost no CPU (cheap on a
+      // cache miss, and it was needed under the old free-plan 10 ms limit). Split by group-key range to keep each result string well under D1's 2 MB value limit.
       // The bare base/artist columns come from the MIN(score) row: the same "plainest version" rule as pickVersion.
       const q = `SELECT json_group_array(json(CASE WHEN c > 1 THEN json_array(b, a, c) ELSE json_array(b, a) END)) AS j, COUNT(*) AS n
         FROM (SELECT CASE WHEN base = '' THEN title ELSE base END AS b, artist AS a, COUNT(*) AS c,
@@ -357,7 +393,7 @@ function cleanNote(n) {
   return clean(n).replace(/[<>]/g, '').slice(0, NOTE_MAX);
 }
 
-async function vote(request, env, slug) {
+async function vote(request, env, ctx, slug) {
   const body = await readJSON(request);
   if (!body) return json({ error: 'Bad JSON' }, 400);
   const key = String(body.key || '');
@@ -425,6 +461,7 @@ async function vote(request, env, slug) {
   ]);
   await purgeEvent(request.url, slug);
   if (res[1].meta.changes === 0) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
+  notifyLive(env, ctx, ev.id);
   return json({ ok: true, created: res[0].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist }, noted: !!note });
 }
 
@@ -647,7 +684,7 @@ async function dnpChange(request, env, ev) {
 }
 
 // Genre is the 4th field of the library's info column "bpm|key|year|genre|seconds"; extracted in SQL
-// so scans run inside D1 (the free plan allows the Worker only ~10 ms of CPU per request).
+// so scans run inside D1 (cheaper than pulling every row into the Worker; written for the free plan's 10 ms CPU limit).
 const GENRE_SQL = (() => {
   const f1 = "substr(info, instr(info, '|') + 1)";
   const f2 = `substr(${f1}, instr(${f1}, '|') + 1)`;
@@ -1018,7 +1055,9 @@ async function libraryBegin(env) {
 async function libraryChunk(request, env) {
   const b = await readJSON(request);
   if (!b || !LIB_TABLE_RE.test(String(b.uploadId)) || !Array.isArray(b.songs)) return json({ error: 'Bad chunk' }, 400);
-  if (b.songs.length > 500) return json({ error: 'Max 500 songs per chunk' }, 413); // keeps CPU per request small
+  // The DJ booth sends 2,000 songs per chunk (~60 ms of CPU, fine on Workers Paid). A typical row is ~100
+  // bytes of JSON, so a full chunk's single parameter is a few hundred KB, far under D1's 2 MB value limit.
+  if (b.songs.length > LIB_CHUNK_MAX) return json({ error: `Max ${LIB_CHUNK_MAX} songs per chunk` }, 413);
   const exists = await env.DB.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).bind(b.uploadId).first();
   if (!exists) return json({ error: 'Upload not found — start again' }, 404);
   const rows = [];
@@ -1151,7 +1190,7 @@ async function libraryRegroup(env) {
   if (t && !libGrouped(meta)) {
     const rows = (await db.prepare(`SELECT title, artist FROM ${t}`).all()).results;
     // In-place conversion runs in one request; very large old libraries should be re-uploaded instead.
-    if (rows.length > 3000) return json({ error: `Your library has ${rows.length.toLocaleString()} songs. Re-upload it in the Library tab to group versions (same file is fine).` }, 409);
+    if (rows.length > REGROUP_INPLACE_MAX) return json({ error: `Your library has ${rows.length.toLocaleString()} songs. Re-upload it in the Library tab to group versions (same file is fine).` }, 409);
     const table = `songs_${Date.now()}`;
     await db.prepare(LIB_CREATE(table)).run();
     const out = rows.map((r) => libRow(r.title, r.artist));
@@ -1237,8 +1276,9 @@ async function route(request, env, ctx, url, p, m) {
     }
     let mm;
     if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)$/)) && m === 'GET') return guestEvent(request, env, ctx, mm[1]);
-    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/vote$/)) && m === 'POST') return vote(request, env, mm[1]);
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/vote$/)) && m === 'POST') return vote(request, env, ctx, mm[1]);
     if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/blocked$/)) && m === 'GET') return guestBlocked(request, env, ctx, mm[1]);
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/live$/)) && m === 'GET') return liveConnect(request, env, url, mm[1]);
     if ((mm = p.match(/^\/api\/plan\/([^/]+)(\/[a-z]+)?$/))) {
       if (!PLAN_RE.test(mm[1])) return json({ error: 'This planning link is not valid.' }, 404);
       const ev = await env.DB.prepare('SELECT * FROM events WHERE plan_token = ?').bind(mm[1]).first();
@@ -1248,12 +1288,12 @@ async function route(request, env, ctx, url, p, m) {
       if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
       if (sub === '/genres' && m === 'GET') return json(await genresPayload(env, request.url));
       if (m === 'POST' && ev.status !== 'active') return json({ error: 'This event is archived, so the lists are read-only.' }, 410);
-      if (sub === '/must' && m === 'POST') return planMust(request, env, ev);
-      if (sub === '/dnp' && m === 'POST') return planDnp(request, env, ev);
-      if (sub === '/notes' && m === 'POST') return planNotes(request, env, ev);
-      if (sub === '/moment' && m === 'POST') return planMoment(request, env, ev);
-      if (sub === '/settings' && m === 'POST') return planSettings(request, env, ev);
-      return json({ error: 'Not found' }, 404);
+      const write = m !== 'POST' ? null
+        : sub === '/must' ? planMust : sub === '/dnp' ? planDnp : sub === '/notes' ? planNotes : sub === '/moment' ? planMoment : sub === '/settings' ? planSettings : null;
+      if (!write) return json({ error: 'Not found' }, 404);
+      const res = await write(request, env, ev);
+      if (res.status < 300) notifyLive(env, ctx, ev.id);
+      return res;
     }
 
     // ----- DJ API -----
@@ -1271,7 +1311,7 @@ async function route(request, env, ctx, url, p, m) {
     if (p.startsWith('/api/dj/')) {
       const auth = await requireDJ(request, env);
       if (auth.denied) return auth.denied;
-      const res = await djApi(request, env, p, m);
+      const res = await djApi(request, env, ctx, p, m);
       if (auth.renew && res.status < 400) res.headers.set('x-dj-token', auth.renew);
       return res;
     }
@@ -1347,7 +1387,7 @@ async function forgetGuests(env, now = Date.now()) {
   if (ips.meta.changes || names.meta.changes) console.log(`retention: cleared ${ips.meta.changes} IP(s), ${names.meta.changes} guest name/note row(s)`);
 }
 
-async function djApi(request, env, p, m) {
+async function djApi(request, env, ctx, p, m) {
   let mm;
   if (p === '/api/dj/logout-all' && m === 'POST') {
     await setMeta(env.DB, { dj_epoch: Date.now() });
@@ -1362,8 +1402,11 @@ async function djApi(request, env, p, m) {
   if (p === '/api/dj/library' && m === 'GET') return json(await libraryStatus(env));
   if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);
   if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
-  if (p === '/api/dj/library/commit' && m === 'POST') return libraryCommit(request, env);
-  if (p === '/api/dj/library/regroup' && m === 'POST') return libraryRegroup(env);
+  if ((p === '/api/dj/library/commit' || p === '/api/dj/library/regroup') && m === 'POST') {
+    const res = p.endsWith('/commit') ? await libraryCommit(request, env) : await libraryRegroup(env);
+    if (res.status < 300) notifyAllLive(env, ctx);
+    return res;
+  }
   if (p === '/api/dj/genres' && m === 'GET') return json(await genresPayload(env, request.url));
   const vm = p.match(/^\/api\/dj\/versions\/([0-9a-z]{1,13})$/);
   if (vm && m === 'GET') return versionsFor(env, vm[1]);
@@ -1371,7 +1414,12 @@ async function djApi(request, env, p, m) {
     const ev = await env.DB.prepare('SELECT * FROM events WHERE id = ?').bind(Number(mm[1])).first();
     if (!ev) return json({ error: 'Event not found' }, 404);
     const sub = mm[2] || '';
-    if (sub === '' && m === 'PATCH') return updateEvent(request, env, ev);
+    if (m !== 'GET' && m !== 'HEAD') {
+      // Every DJ write to an event (edit, actions, added requests, Do Not Play, plan, plan link) nudges its live sockets.
+      const res = await djEventWrite(request, env, ev, sub, m);
+      if (res.status < 300) notifyLive(env, ctx, ev.id);
+      return res;
+    }
     if (sub === '/requests' && m === 'GET') {
       // DJ booth poll: ?rev=<last seen>. The event row was just read (one cheap query), so an
       // unchanged event costs no further reads.
@@ -1379,15 +1427,51 @@ async function djApi(request, env, p, m) {
       if (since !== null && Number(ev.rev || 0) === since) return unchanged(since);
       return json(await djRequests(env, ev));
     }
-    if (sub === '/action' && m === 'POST') return djAction(request, env, ev);
-    if (sub === '/request' && m === 'POST') return djAddRequest(request, env, ev);
     if (sub === '/dnp' && m === 'GET') return dnpList(env, ev);
-    if (sub === '/dnp' && m === 'POST') return dnpChange(request, env, ev);
     if (sub === '/export.csv' && m === 'GET') return exportCSV(env, ev);
-    if (sub === '/plan-token' && m === 'POST') return regenPlanToken(request, env, ev);
-    if (sub === '/plan' && (m === 'GET' || m === 'POST')) return djPlan(request, env, ev);
+    if (sub === '/plan' && m === 'GET') return djPlan(request, env, ev);
     if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
     if (sub === '/runsheet' && m === 'GET') return runSheet(env, ev);
   }
   return json({ error: 'Not found' }, 404);
+}
+async function djEventWrite(request, env, ev, sub, m) {
+  if (sub === '' && m === 'PATCH') return updateEvent(request, env, ev);
+  if (m !== 'POST') return json({ error: 'Not found' }, 404);
+  if (sub === '/action') return djAction(request, env, ev);
+  if (sub === '/request') return djAddRequest(request, env, ev);
+  if (sub === '/dnp') return dnpChange(request, env, ev);
+  if (sub === '/plan-token') return regenPlanToken(request, env, ev);
+  if (sub === '/plan') return djPlan(request, env, ev);
+  return json({ error: 'Not found' }, 404);
+}
+
+// ---------- Durable Object: one per event, fans "changed" nudges out to that event's WebSockets ----------
+// Uses the WebSocket Hibernation API: between nudges the object is evicted from memory while the sockets
+// stay open, so an idle party costs (almost) nothing. Client pings ("ping" -> "pong") are answered by the
+// runtime itself without waking the object. Declared in wrangler.toml ([[durable_objects.bindings]] LIVE +
+// [[migrations]] new_sqlite_classes); it stores nothing.
+export class EventLive {
+  constructor(state) {
+    this.state = state;
+    try { state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); } catch {}
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/notify' && request.method === 'POST') {
+      const msg = JSON.stringify({ t: 'changed', at: Date.now() });
+      let sent = 0;
+      for (const ws of this.state.getWebSockets()) { try { ws.send(msg); sent++; } catch {} }
+      return new Response(JSON.stringify({ sent }), { headers: { 'content-type': 'application/json' } });
+    }
+    if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('Expected a WebSocket upgrade', { status: 426 });
+    if (this.state.getWebSockets().length >= LIVE_MAX_SOCKETS) return new Response('Too many live connections', { status: 503 });
+    const [client, server] = Object.values(new WebSocketPair());
+    this.state.acceptWebSocket(server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  // Clients only ever send "ping" (auto-answered above); anything else is ignored.
+  webSocketMessage(ws, message) { if (message === 'ping') { try { ws.send('pong'); } catch {} } }
+  webSocketClose(ws, code) { try { ws.close(code === 1005 || code === 1006 ? 1000 : code, 'bye'); } catch {} }
+  webSocketError(ws) { try { ws.close(1011, 'error'); } catch {} }
 }

@@ -39,7 +39,7 @@ async function call(path, body, token) {
 const { token } = await call('/api/dj/login', { password: process.env.DJ_PASSWORD });
 const { uploadId } = await call('/api/dj/library/begin', {}, token);
 const rows = parsed.songs.map((s) => (s.info ? [s.title, s.artist, s.info] : [s.title, s.artist]));
-const CHUNK = Number(opt('chunk', 250)); // same as the DJ view: keeps each request under the free plan's 10 ms CPU
+const CHUNK = Number(opt('chunk', 2000)); // same as the DJ booth (server max 2500 per request)
 for (let i = 0; i < rows.length; i += CHUNK) {
   await call('/api/dj/library/chunk', { uploadId, songs: rows.slice(i, i + CHUNK) }, token);
   process.stdout.write(`\r  uploaded ${Math.min(i + CHUNK, rows.length)}/${rows.length}`);

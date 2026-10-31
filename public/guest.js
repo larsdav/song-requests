@@ -1,5 +1,6 @@
 import { libSongs, checkGuestName } from '/lib/songs.js';
 import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
+import { createLive } from '/lib/live.js';
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -318,10 +319,13 @@ import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
   let deb;
   $('q').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(renderResults, 60); });
 
-  // ---------- adaptive polling (public/lib/poll.js) ----------
-  // 15 s for 2 min after any interaction, then 30 s while one of this guest's songs is queued, otherwise
-  // 60 s (+/-20 % jitter); after 20 min untouched it stops and shows "Tap to refresh". Errors back off
-  // 15 -> 30 -> 60 -> 120 s. Hidden tabs don't poll. Polls are served from the 4 s edge cache.
+  // ---------- live updates (public/lib/live.js) + adaptive polling (public/lib/poll.js) ----------
+  // The live socket nudges the page on every change (fetched after a random 0.25-1.5 s, so a room of phones
+  // doesn't hit the server at once); polling is then a 2-minute safety net. Without a socket: 8 s for 2 min
+  // after any interaction, then 15 s while one of this guest's songs is queued, otherwise 30 s (+/-20 %
+  // jitter). After 20 min untouched it stops (socket too) and shows "Tap to refresh", except that a guest
+  // with a song still queued stays live for the "your song is playing" alert. Errors back off
+  // 15 -> 30 -> 60 -> 120 s. Hidden tabs don't poll and close the socket. Polls use the 4 s edge cache.
   const hasQueued = () => { for (const k of voted) if (reqByKey.has(k)) return true; return false; };
   let tapBar = null;
   function showTapRefresh(show) {
@@ -335,12 +339,14 @@ import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
     }
     if (tapBar) tapBar.hidden = !show;
   }
+  const live = createLive({ onChange: () => poller.refresh(), onState: (on) => { if (!on) poller.reschedule(); }, debounce: [250, 1500] });
   const poller = createPoller({
     run: loadEvent,
     interval: (ctx) => guestInterval(ctx, hasQueued()),
     backoff: GUEST_POLL.backoff, jitter: GUEST_POLL.jitter,
-    onStop: () => showTapRefresh(true),
-    onResume: () => showTapRefresh(false),
+    isLive: () => live.connected,
+    onStop: () => { showTapRefresh(true); live.stop(); },
+    onResume: () => { showTapRefresh(false); live.start(); },
   });
   // Any tap, key or search typing counts as activity (and wakes a stopped page).
   const touch = () => poller.touch();
@@ -351,5 +357,6 @@ import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
 
   gate(false); // name page right away when this phone has no name yet
   loadLibrary();
+  live.setSlug(slug);
   poller.start();
 })();

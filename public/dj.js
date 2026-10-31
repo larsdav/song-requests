@@ -1,10 +1,11 @@
 import { parseSongList, libSongs, MOMENTS, GUEST_REQUESTS } from '/lib/songs.js';
 import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
+import { createLive } from '/lib/live.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
-const CHUNK = 250; // ~7 ms CPU per chunk on the free plan's 10 ms budget (500 measured up to 15 ms)
+const CHUNK = 2000; // songs per upload request (server max 2500); ~60 ms of CPU each on Workers Paid
 
 let token = localStorage.getItem('sr_dj_token') || '';
 let tab = 'queue';
@@ -63,8 +64,11 @@ function verChip(key) {
   const n = libByKey.get(key)?.v || 0;
   return n > 1 ? `<button type="button" class="vers" data-vers="${esc(key)}">${n} versions ▾</button><ul class="verlist" hidden></ul>` : '';
 }
-// DJ booth polling: 5 s for 5 min after any change or tap, then 10 s; hidden tabs don't poll (public/lib/poll.js).
-const poller = createPoller({ run: () => refresh(), interval: djInterval, jitter: DJ_POLL.jitter });
+// Live updates (public/lib/live.js): a WebSocket for the current event pushes a nudge on every change and the
+// booth refreshes within a fraction of a second. Polling (public/lib/poll.js) is then a 30 s safety net; without
+// a socket it's 3 s for 5 min after any change or tap, then 6 s. Hidden tabs don't poll.
+const liveSock = createLive({ onChange: () => poller.refresh(), onState: (on) => { if (!on) poller.reschedule(); }, debounce: [50, 300] });
+const poller = createPoller({ run: () => refresh(), interval: djInterval, jitter: DJ_POLL.jitter, isLive: () => liveSock.connected });
 let editingId = null;
 let eventsLoaded = false;
 let parsed = null;
@@ -97,7 +101,7 @@ function unlockAudio() {
 function updateUnlockChip() { $('unlockChip').hidden = !prefs.sound || (audio && audio.state === 'running'); }
 document.addEventListener('pointerdown', unlockAudio, { capture: true });
 document.addEventListener('keydown', unlockAudio, { capture: true });
-// A tap or key in the booth keeps polling at the fast 5 s rate for the next 5 minutes.
+// A tap or key in the booth keeps fallback polling at the fast 3 s rate for the next 5 minutes.
 document.addEventListener('pointerdown', () => poller.touch(), { capture: true, passive: true });
 document.addEventListener('keydown', () => poller.touch(), { capture: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && token && !$('mainView').hidden) poller.poke(); });
@@ -140,12 +144,13 @@ async function api(path, opts = {}) {
 
 // ---------- auth ----------
 function showLogin(msg) {
-  poller.stop(); token = ''; localStorage.removeItem('sr_dj_token');
+  poller.stop(); liveSock.stop(); token = ''; localStorage.removeItem('sr_dj_token');
   $('mainView').hidden = true; $('loginView').hidden = false; $('loginErr').textContent = msg || '';
 }
 async function showMain() {
   $('loginView').hidden = true; $('mainView').hidden = false;
   try { await loadEvents(); } catch (e) { if (e.message === 'unauthorized') return; }
+  liveSock.start();
   poller.start(); // first refresh() now, then adaptive
   ensureLibrary().then(() => { render(); renderMust(); }).catch(() => {}); // for version counts
   updateUnlockChip();
@@ -324,6 +329,7 @@ async function refresh() {
   try {
     if (!eventsLoaded) { await loadEvents(); return refresh(); }
     if (!ev) { render(); $('status').textContent = 'No events yet'; return {}; }
+    liveSock.setSlug(ev.slug); // follows the event switcher; no-op while it's the same event
     const id = ev.id;
     const known = shown.id === id && shown.rev !== null ? shown.rev : null;
     if (known !== null) {

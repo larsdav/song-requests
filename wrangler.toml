@@ -21,6 +21,22 @@ simple = { limit = 10, period = 60 }
 [observability]
 enabled = true
 
+# Live updates: one Durable Object per event fans "something changed" nudges out to the guest phones,
+# big screen and DJ booth over WebSockets (EventLive and /api/e/<slug>/live in src/worker.js).
+[[durable_objects.bindings]]
+name = "LIVE"
+class_name = "EventLive"
+
+[[migrations]]
+tag = "v1-live"
+new_sqlite_classes = ["EventLive"]
+
+# Workers Paid plan. The default CPU limit is 30 s per request; nothing here needs more than a few hundred ms
+# (a 2,000-song library chunk is ~60 ms), so cap it low: a runaway request fails fast instead of being billed.
+# The daily cron gets the same cap.
+[limits]
+cpu_ms = 5000
+
 # DJ_PASSWORD is a secret: set it with `npx wrangler secret put DJ_PASSWORD` (never commit it).
 
 # Daily at 10:00 UTC (4–5 am Central): archive events dated 2+ days ago (autoArchive in src/worker.js).
