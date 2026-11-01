@@ -116,3 +116,22 @@ test('the device and IP limits give different messages', async () => {
   assert.notEqual(dev429.j.limit, ip429.j.limit);
   assert.notEqual(dev429.j.error, ip429.j.error);
 });
+
+test('a burst of parallel votes cannot get past the device or song limits', async () => {
+  const ev = await newEvent('Parallel Burst');
+  // One phone fires 12 requests (one per song) at once: at most 8 may land, the rest are 429s.
+  const d = newDev();
+  const burst = await Promise.all(SONGS.map((_, i) => vote(ev.slug, i, d, '198.51.100.77')));
+  const ok = burst.filter((r) => r.status === 200).length;
+  assert.ok(burst.every((r) => r.status === 200 || (r.status === 429 && r.j.limit === 'device')), JSON.stringify(burst.map((r) => r.status)));
+  const stored = (await db.prepare('SELECT COUNT(*) AS n FROM votes WHERE device = ?').bind(d).first()).n;
+  assert.equal(stored, ok);
+  assert.ok(stored <= 8, `${stored} votes stored for one device`);
+  // 45 phones on one address pile onto one song at once: at most 30 votes count.
+  const other = await newEvent('Parallel Stuffing');
+  const stuff = await Promise.all(Array.from({ length: 45 }, () => vote(other.slug, 0, newDev(), '198.51.100.78')));
+  const votes = (await db.prepare('SELECT votes FROM requests WHERE event_id = ? AND song_key = ?').bind(other.id, gk(0)).first()).votes;
+  assert.equal(votes, stuff.filter((r) => r.status === 200).length);
+  assert.ok(votes <= 30, `${votes} votes from one address on one song`);
+  assert.ok(stuff.filter((r) => r.status === 429).every((r) => r.j.limit === 'song'));
+});

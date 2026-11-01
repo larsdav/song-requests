@@ -433,14 +433,18 @@ async function vote(request, env, ctx, slug) {
   const since = now - 60_000;
   const t = libTable(meta);
   if (!t) return json({ error: 'The song library is empty.' }, 404);
-  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR]] = await Promise.all([findSong(db, meta, key), db.batch([
-    db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
-    db.prepare('SELECT 1 FROM votes WHERE event_id = ? AND song_key = ? AND device = ?').bind(ev.id, key, device),
-    db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
+  const mineQ = () => db.prepare('SELECT 1 FROM votes WHERE event_id = ? AND song_key = ? AND device = ?').bind(ev.id, key, device);
+  const rateQ = () => [
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE device = ? AND created_at > ?').bind(device, since),
     // Both use idx_votes_ip_time (ip, created_at); event_id / song_key filter the few rows in range.
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ?').bind(ip, since, ev.id),
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ? AND song_key = ?').bind(ip, now - RATE_IP_SONG_WINDOW_MS, ev.id, key),
+  ];
+  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR]] = await Promise.all([findSong(db, meta, key), db.batch([
+    db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
+    mineQ(),
+    db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
+    ...rateQ(),
     db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
   ])]);
   if (!song) return json({ error: 'Song not found in the library' }, 404);
@@ -453,25 +457,39 @@ async function vote(request, env, ctx, slug) {
   }
   // limit: 'device' (this phone, wait a minute), 'ip' (busy venue WiFi, the phone retries once by itself
   // after ~10 s) or 'song' (vote stuffing from one address). Older cached guest JS just shows `error`.
-  const limited = rateD.results[0].n >= RATE_DEVICE_PER_MIN ? 'device'
-    : ip && rateI.results[0].n >= RATE_IP_PER_MIN ? 'ip'
-    : ip && rateS.results[0].n >= RATE_IP_SONG_MAX ? 'song' : '';
-  if (limited) return json({ error: RATE_MESSAGES[limited], limit: limited, retryAfter: limited === 'ip' ? 10 : 60 }, 429, { 'retry-after': limited === 'ip' ? '10' : '60' });
+  const limitOf = (d, i, s) => (d.results[0].n >= RATE_DEVICE_PER_MIN ? 'device'
+    : ip && i.results[0].n >= RATE_IP_PER_MIN ? 'ip'
+    : ip && s.results[0].n >= RATE_IP_SONG_MAX ? 'song' : '');
+  const tooMany = (limited) => json({ error: RATE_MESSAGES[limited], limit: limited, retryAfter: limited === 'ip' ? 10 : 60 }, 429, { 'retry-after': limited === 'ip' ? '10' : '60' });
+  const limited = limitOf(rateD, rateI, rateS);
+  if (limited) return tooMany(limited);
 
+  // The limits are checked again inside the vote INSERT (same transaction), so a burst of parallel requests
+  // can't all pass the check above before any of them is written. The request row and rev bump only happen
+  // when this vote was really stored.
+  const mine = 'EXISTS (SELECT 1 FROM votes WHERE event_id = ?1 AND song_key = ?2 AND device = ?3 AND created_at = ?4)';
   const res = await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO votes (event_id, song_key, device, ip, note, created_at, name) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                WHERE (SELECT COUNT(*) FROM votes WHERE device = ?3 AND created_at > ?8) < ?9
+                  AND (?4 = '' OR (SELECT COUNT(*) FROM votes WHERE ip = ?4 AND created_at > ?8 AND event_id = ?1) < ?10)
+                  AND (?4 = '' OR (SELECT COUNT(*) FROM votes WHERE ip = ?4 AND created_at > ?11 AND event_id = ?1 AND song_key = ?2) < ?12)`)
+      .bind(ev.id, key, device, ip, note, now, who.name, since, RATE_DEVICE_PER_MIN, RATE_IP_PER_MIN, now - RATE_IP_SONG_WINDOW_MS, RATE_IP_SONG_MAX),
     db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 'queue', 0, ?5, ?5) ON CONFLICT(event_id, song_key) DO NOTHING`)
-      .bind(ev.id, key, song.title, song.artist, now),
-    db.prepare('INSERT OR IGNORE INTO votes (event_id, song_key, device, ip, note, created_at, name) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(ev.id, key, device, ip, note, now, who.name),
+                SELECT ?1, ?2, ?5, ?6, 'queue', 0, ?4, ?4 WHERE ${mine} ON CONFLICT(event_id, song_key) DO NOTHING`)
+      .bind(ev.id, key, device, now, song.title, song.artist),
     db.prepare(`UPDATE requests SET votes = (SELECT COUNT(*) FROM votes WHERE event_id = ?1 AND song_key = ?2)
                 WHERE event_id = ?1 AND song_key = ?2`).bind(ev.id, key),
-    bumpRev(db, ev.id),
+    db.prepare(`UPDATE events SET rev = rev + 1 WHERE id = ?1 AND ${mine}`).bind(ev.id, key, device, now),
   ]);
   await purgeEvent(request.url, slug);
-  if (res[1].meta.changes === 0) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
+  if (res[0].meta.changes === 0) {
+    // Lost a race: either this phone's vote landed from a parallel request, or a limit filled up meanwhile.
+    const [m2, d2, i2, s2] = await db.batch([mineQ(), ...rateQ()]);
+    if (m2.results.length) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
+    return tooMany(limitOf(d2, i2, s2) || 'device');
+  }
   notifyLive(env, ctx, ev.id);
-  return json({ ok: true, created: res[0].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist }, noted: !!note });
+  return json({ ok: true, created: res[1].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist }, noted: !!note });
 }
 
 // ---------- DJ: events ----------
