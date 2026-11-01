@@ -118,3 +118,10 @@ test("the couple sees the night's played songs from the event day on, in order, 
   assert.deepEqual(Object.keys(night[0]).sort(), ['artist', 'at', 'list', 'title']);
   assert.ok(!JSON.stringify(night).includes('Cousin Joe'));
 });
+
+test('an event with a one-letter name still gets a working guest link', async () => {
+  const r = await req('/api/dj/events', { method: 'POST', body: { name: 'J', date: '2099-06-01' } });
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  assert.equal(r.j.event.slug, 'j-event');
+  assert.equal((await req(`/api/e/${r.j.event.slug}`, { dj: false })).j.event.name, 'J');
+});

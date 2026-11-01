@@ -159,8 +159,9 @@ function parseWindow(b, cur) {
   return { open, close };
 }
 function slugify(s) {
-  return String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ')
+  const slug = String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'event';
+  return slug.length < 2 ? `${slug}-event` : slug; // SLUG_RE needs 2+ characters (an event named "J")
 }
 function validDate(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z')); }
 function validColor(s) { return s === '' || /^#[0-9a-fA-F]{6}$/.test(s); }
