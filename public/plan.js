@@ -12,6 +12,10 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   let ruleRev = -1, ruleByKey = new Map(); // song key -> rule that blocks it
   let artists = null; // [[norm, display]] for artist suggestions
   let genresLoaded = false;
+  let ideas = null; // songs played at 2+ of the DJ's other events, and popular picks per moment (/ideas)
+  let intros = [], introsDirty = false; // introductions editor (saved as one list)
+  const MOMENT_DEF = new Map(MOMENTS.map((m) => [m.id, m]));
+  const fmtDay = (iso) => { const d = new Date(iso + 'T12:00:00'); return isNaN(d) ? iso : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }); };
 
   function toast(msg, err) {
     const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
@@ -46,8 +50,12 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   function apply(j) {
     st = j;
     const e = j.event;
-    readOnly = e.status !== 'active';
+    readOnly = e.status !== 'active' || !!j.locked;
     $('ro').hidden = !readOnly;
+    $('ro').textContent = e.status !== 'active' ? '🔒 This event is archived, so the lists are read-only now.'
+      : `🔒 Planning closed on ${fmtDay(j.plan_lock)}. Your DJ has everything. Ask them for any last changes.`;
+    $('lockNote').hidden = readOnly || !j.plan_lock;
+    if (j.plan_lock) $('lockNote').textContent = `🗓️ Please finish planning by ${fmtDay(j.plan_lock)}. After that your DJ locks it in.`;
     $('eventName').textContent = e.display_name || e.name;
     document.title = `Music Planning · ${e.display_name || e.name}`;
     const d = new Date(e.date + 'T12:00:00');
@@ -72,11 +80,12 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   function render() {
     if (!st) return;
     const L = lim();
-    const nMom = st.moments.filter((m) => m.title || m.note || m.choice).length;
+    const onDay = st.moments.filter((m) => !m.skip);
+    const nMom = onDay.filter((m) => m.title || m.note || m.choice).length;
     $('nMust').textContent = L ? `(${st.must.length}/${L})` : `(${st.must.length})`;
     $('nNice').textContent = `(${st.nice.length})`;
     $('nDnp').textContent = `(${st.dnp.length + st.rules.length})`;
-    $('nMom').textContent = `(${nMom}/${st.moments.length})`;
+    $('nMom').textContent = `(${nMom}/${onDay.length})`;
     $('mustCount').textContent = L ? `${st.must.length} of ${L}` : String(st.must.length);
     $('niceCount').textContent = String(st.nice.length);
     $('dnpCount').textContent = String(st.dnp.length); $('ruleCount').textContent = String(st.rules.length);
@@ -100,7 +109,9 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
     if (tab === 'must' && full()) document.querySelectorAll('#freeForm input, #freeForm button').forEach((x) => (x.disabled = true));
     for (const r of document.querySelectorAll('#grForm input')) r.checked = r.value === st.guest_requests;
     $('grBy').textContent = st.guest_requests_by === 'dj' ? 'Your DJ last set this. You can still change it, or talk to your DJ.' : '';
+    $('cleanIn').checked = !!st.clean; $('cleanIn').disabled = readOnly;
     renderMoments();
+    renderIntros();
     renderResults();
     renderNight();
   }
@@ -120,54 +131,118 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   };
   function renderResults() {
     const q = norm($('q').value);
-    if (!q || !st) { $('results').innerHTML = ''; return; }
+    if (!st) { $('results').innerHTML = ''; return; }
+    if (!q) { $('results').innerHTML = ideasHtml(); return; }
     const terms = q.split(' ');
     const res = songs.filter((s) => terms.every((t) => s.h.includes(t))).slice(0, 25);
+    $('results').innerHTML = res.length ? res.map(songRow).join('') : `<li class="empty">No match in the library. You can add it under “Not in the library?”.</li>`;
+  }
+  // "Popular at weddings your DJ has played", shown while the search box is empty (Must / Nice tabs).
+  function ideasHtml() {
+    if (!ideas || !ideas.songs.length || !['must', 'nice'].includes(tab)) return '';
+    const lists = listOf(), dk = dnpKeys();
+    const rows = ideas.songs.filter((s) => !lists.has(s.key) && !dk.has(s.key) && !ruleByKey.has(s.key)).slice(0, 12);
+    if (!rows.length) return '';
+    return `<li class="ideas-h">💡 <b>Popular at weddings your DJ has played</b><small>Played at ${ideas.min_events}+ other weddings. Tap ⭐ or 🙂 to add one.</small></li>` + rows.map(songRow).join('');
+  }
+  function songRow(s) {
     const lists = listOf(), dk = dnpKeys(), d = dis();
-    $('results').innerHTML = res.length ? res.map((s) => {
-      const on = lists.get(s.key), rule = ruleByKey.get(s.key);
-      const acts = on === 'must' ? '<span class="badge played">⭐ Must Play</span>'
-        : on === 'nice' ? '<span class="badge nice">🙂 Nice to Play</span>'
-        : dk.has(s.key) ? '<span class="badge skipped">🚫 Do Not Play</span>'
-        : rule ? `<span class="badge skipped" title="Blocked by a Do Not Play rule">🚫 Blocked · ${esc(ruleText(rule))}</span>`
-        : `<div class="seg"><button class="btn sm" data-add="${esc(s.key)}" data-list="must" ${d || (full() ? 'disabled title="Must Play list is full"' : '')}>⭐ Must</button><button class="btn sm nice" data-add="${esc(s.key)}" data-list="nice" ${d}>🙂 Nice</button><button class="btn sm no" data-dnp="${esc(s.key)}" ${d}>🚫 Don't</button></div>`;
-      return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>${acts}</li>`;
-    }).join('') : `<li class="empty">No match in the library. You can add it under “Not in the library?”.</li>`;
+    const on = lists.get(s.key), rule = ruleByKey.get(s.key);
+    const acts = on === 'must' ? '<span class="badge played">⭐ Must Play</span>'
+      : on === 'nice' ? '<span class="badge nice">🙂 Nice to Play</span>'
+      : dk.has(s.key) ? '<span class="badge skipped">🚫 Do Not Play</span>'
+      : rule ? `<span class="badge skipped" title="Blocked by a Do Not Play rule">🚫 Blocked · ${esc(ruleText(rule))}</span>`
+      : `<div class="seg"><button class="btn sm" data-add="${esc(s.key)}" data-list="must" ${d || (full() ? 'disabled title="Must Play list is full"' : '')}>⭐ Must</button><button class="btn sm nice" data-add="${esc(s.key)}" data-list="nice" ${d}>🙂 Nice</button><button class="btn sm no" data-dnp="${esc(s.key)}" ${d}>🚫 Don't</button></div>`;
+    return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}${s.n ? ` <span class="tag">played at ${s.n} weddings</span>` : ''}</div></div>${acts}</li>`;
   }
 
   // ---- special moments ----
+  // The couple's timeline: moments in their order, each with an optional time, "Not doing this", ↑ ↓, and their
+  // own items (Dinner, Toasts…) mixed in. Skipped moments fold down to one line.
   function renderMoments() {
     const box = $('moments');
-    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'radio') return; // don't clobber typing
-    const by = new Map(st.moments.map((m) => [m.id, m]));
-    box.innerHTML = MOMENTS.map((M, i) => {
-      const m = by.get(M.id) || {};
+    const a = document.activeElement;
+    if (box.contains(a) && a.tagName === 'INPUT' && a.type !== 'radio' && a.type !== 'checkbox') return; // don't clobber typing
+    const list = st.moments;
+    const nOwn = list.filter((m) => m.custom).length;
+    box.innerHTML = list.map((m, i) => {
+      const M = MOMENT_DEF.get(m.id) || {};
+      const head = `<div class="mh"><span class="num">${i + 1}</span><b>${esc(m.label)}</b>${M.hint && !m.skip ? `<small>${esc(M.hint)}</small>` : ''}${m.custom ? '<span class="tag">your item</span>' : ''}
+        <span class="mgrow"></span>
+        <button class="btn ghost xs" type="button" data-mv="up" data-id="${m.id}" ${i === 0 || readOnly ? 'disabled' : ''} aria-label="Move ${esc(m.label)} up">↑</button>
+        <button class="btn ghost xs" type="button" data-mv="down" data-id="${m.id}" ${i === list.length - 1 || readOnly ? 'disabled' : ''} aria-label="Move ${esc(m.label)} down">↓</button></div>`;
+      const foot = `<div class="mfoot">${m.skip ? '' : `<label class="mtl">🕗 <input type="time" class="mtime" data-mtime="${m.id}" value="${esc(m.time || '')}" aria-label="Time for ${esc(m.label)}" ${dis()}></label>`}<label class="skipme"><input type="checkbox" data-mskip="${m.id}" ${m.skip ? 'checked' : ''} ${dis()}> Not doing this</label>
+        ${m.custom ? `<button class="btn ghost sm" data-crename="${m.id}" ${dis()}>Rename</button><button class="btn ghost sm" data-cremove="${m.id}" ${dis()}>Remove</button>` : ''}</div>`;
+      if (m.skip) return `<div class="moment skipped" data-m="${m.id}">${head}${foot}</div>`;
       const song = m.title ? `<div class="msong"><div class="meta"><div class="t">🎵 ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}</div><div class="a">${esc(m.artist || '')}</div></div>
-          <button class="btn ghost sm" data-pick="${M.id}" ${dis()}>Change</button><button class="btn ghost sm" data-clear="${M.id}" ${dis()}>Clear</button></div>`
-        : `<button class="btn ghost sm" data-pick="${M.id}" ${dis()}>🔎 Pick a song</button>`;
-      const choice = M.choice ? `<div class="choice" role="radiogroup" aria-label="${esc(M.label)}">${[['yes', 'Yes'], ['no', 'No'], ['more', 'Tell me more']].map(([v, t]) =>
-        `<label><input type="radio" name="ch_${M.id}" value="${v}" data-choice="${M.id}" ${m.choice === v ? 'checked' : ''} ${dis()}>${t}</label>`).join('')}</div>` : '';
-      return `<div class="moment" data-m="${M.id}"><div class="mh"><span class="num">${i + 1}</span><b>${esc(M.label)}</b>${M.hint ? `<small>${esc(M.hint)}</small>` : ''}</div>
+          <button class="btn ghost sm" data-pick="${m.id}" ${dis()}>Change</button><button class="btn ghost sm" data-clear="${m.id}" ${dis()}>Clear</button></div>`
+        : `<button class="btn ghost sm" data-pick="${m.id}" ${dis()}>🔎 Pick a song</button>`;
+      const choice = M.choice ? `<div class="choice" role="radiogroup" aria-label="${esc(m.label)}">${[['yes', 'Yes'], ['no', 'No'], ['more', 'Tell me more']].map(([v, t]) =>
+        `<label><input type="radio" name="ch_${m.id}" value="${v}" data-choice="${m.id}" ${m.choice === v ? 'checked' : ''} ${dis()}>${t}</label>`).join('')}</div>` : '';
+      return `<div class="moment" data-m="${m.id}">${head}
         ${choice}${M.choice ? '<div style="height:8px"></div>' : ''}${song}
-        <input class="noteIn" data-mnote="${M.id}" maxlength="400" placeholder="Notes (optional), e.g. fade out at 2:30" value="${esc(m.note || '')}" ${dis()}></div>`;
+        <input class="noteIn" data-mnote="${m.id}" maxlength="400" placeholder="${m.custom ? 'Notes (optional), e.g. soft jazz, nothing too loud' : 'Notes (optional), e.g. fade out at 2:30'}" value="${esc(m.note || '')}" ${dis()}>${foot}</div>`;
     }).join('');
+    const full = nOwn >= ((st.limits && st.limits.custom) || 12);
+    $('ownIn').disabled = readOnly || full; $('ownAdd').disabled = readOnly || full;
+    $('ownHint').textContent = full ? `That's the most timeline items you can add (${nOwn}).` : '';
   }
+  const moveIn = (arr, i, dir) => { const j = i + (dir === 'up' ? -1 : 1); if (j < 0 || j >= arr.length) return arr; const a = [...arr]; [a[i], a[j]] = [a[j], a[i]]; return a; };
+  $('ownForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const label = $('ownIn').value.trim(); if (!label) { toast('Name it first, e.g. Dinner', true); return; }
+    act(async () => { const j = await call('/timeline', { add: label }); $('ownIn').value = ''; return j; }, `Added “${label}” to the end. Use ↑ to move it.`);
+  });
+
+  // ---- introductions ----
+  function renderIntros() {
+    if (!introsDirty) intros = (st.intros || []).map((x) => ({ ...x }));
+    $('nIntro').textContent = st.intros && st.intros.length ? `(${st.intros.length})` : '';
+    const max = (st.limits && st.limits.intros) || 40;
+    $('introSave').disabled = readOnly || !introsDirty;
+    $('introAdd').disabled = readOnly || intros.length >= max;
+    $('introDirty').hidden = !introsDirty;
+    const box = $('introList');
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    box.innerHTML = intros.length ? intros.map((x, i) => `<li class="intro">
+      <span class="num">${i + 1}</span>
+      <div class="ifields">
+        <input data-if="who" data-i="${i}" maxlength="120" placeholder="Name(s), e.g. Jake Lee &amp; Emma Ruiz" value="${esc(x.who)}" aria-label="Names, row ${i + 1}" ${dis()}>
+        <input data-if="role" data-i="${i}" maxlength="60" placeholder="Role, e.g. Best man &amp; maid of honor" value="${esc(x.role)}" aria-label="Role, row ${i + 1}" ${dis()}>
+        <input data-if="say" data-i="${i}" maxlength="120" placeholder="How to say it, e.g. EM-uh roo-EEZ" value="${esc(x.say)}" aria-label="Pronunciation, row ${i + 1}" ${dis()}>
+      </div>
+      <div class="iacts"><button class="btn ghost xs" type="button" data-iv="up" data-i="${i}" ${i === 0 || readOnly ? 'disabled' : ''} aria-label="Move up">↑</button><button class="btn ghost xs" type="button" data-iv="down" data-i="${i}" ${i === intros.length - 1 || readOnly ? 'disabled' : ''} aria-label="Move down">↓</button><button class="btn ghost xs" type="button" data-iv="rm" data-i="${i}" ${dis()} aria-label="Remove row ${i + 1}">✕</button></div>
+    </li>`).join('') : '<li class="empty">Nobody yet. Add the people your DJ will announce, in the order they walk in.</li>';
+  }
+  const markIntros = () => { introsDirty = true; $('introSave').disabled = readOnly; $('introDirty').hidden = false; };
+  $('introList').addEventListener('input', (e) => { const t = e.target; if (!t.dataset.if) return; intros[Number(t.dataset.i)][t.dataset.if] = t.value; markIntros(); });
+  $('introAdd').onclick = () => {
+    intros.push({ who: '', role: '', say: '' }); markIntros(); renderIntros();
+    const ins = $('introList').querySelectorAll('input[data-if="who"]'); if (ins.length) ins[ins.length - 1].focus();
+  };
+  $('introSave').onclick = () => act(async () => { const j = await call('/intros', { intros: intros.map((x) => ({ who: x.who.trim(), role: x.role.trim(), say: x.say.trim() })) }); introsDirty = false; return j; }, '📣 Introductions saved');
+  window.addEventListener('beforeunload', (e) => { if (introsDirty) { e.preventDefault(); e.returnValue = ''; } });
   async function saveMoment(body, ok) { await act(() => call('/moment', body), ok); }
 
   // Picker sheet
   let pickFor = null;
   function openPick(id) {
     pickFor = id;
-    const M = MOMENTS.find((x) => x.id === id);
+    const M = st.moments.find((x) => x.id === id) || MOMENT_DEF.get(id) || { label: 'this moment' };
     $('pickTitle').textContent = `Pick a song: ${M.label}`;
-    $('pq').value = ''; $('pTitle').value = ''; $('pArtist').value = ''; $('pRes').innerHTML = '';
+    $('pq').value = ''; $('pTitle').value = ''; $('pArtist').value = ''; renderPick();
     $('pickSheet').classList.add('open'); $('pickSheet').setAttribute('aria-hidden', 'false');
     setTimeout(() => $('pq').focus(), 60);
   }
   function closePick() { pickFor = null; $('pickSheet').classList.remove('open'); $('pickSheet').setAttribute('aria-hidden', 'true'); }
   function renderPick() {
     const q = norm($('pq').value);
-    if (!q) { $('pRes').innerHTML = ''; return; }
+    if (!q) {
+      const pop = (ideas && ideas.moments && ideas.moments[pickFor]) || [];
+      $('pRes').innerHTML = pop.length ? `<li class="ideas-h">💡 <b>Popular picks</b><small>Chosen at ${ideas.min_events}+ other weddings</small></li>` + pop.map((s) => `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist || '')} <span class="tag">${s.n} weddings</span></div></div>${s.in_library && s.key
+        ? `<button class="btn sm" data-use="${esc(s.key)}">Use</button>` : `<button class="btn sm" data-ut="${esc(s.title)}" data-ua="${esc(s.artist || '')}">Use</button>`}</li>`).join('') : '';
+      return;
+    }
     const terms = q.split(' ');
     const res = songs.filter((s) => terms.every((t) => s.h.includes(t))).slice(0, 20);
     $('pRes').innerHTML = res.length ? res.map((s) => `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div><button class="btn sm" data-use="${esc(s.key)}">Use</button></li>`).join('')
@@ -187,7 +262,7 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   function setTab(t) {
     tab = t;
     document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
-    for (const x of ['must', 'nice', 'dnp', 'moments', 'guests', 'night']) $('t-' + x).hidden = t !== x;
+    for (const x of ['must', 'nice', 'dnp', 'moments', 'intros', 'guests', 'night']) $('t-' + x).hidden = t !== x;
     $('searchPanel').hidden = !['must', 'nice', 'dnp'].includes(t);
     $('freePanel').hidden = !['must', 'nice'].includes(t);
     $('freeAdd').textContent = t === 'nice' ? 'Add to Nice' : 'Add to Must';
@@ -209,6 +284,22 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
     else if (b.dataset.pick) openPick(b.dataset.pick);
     else if (b.dataset.clear) saveMoment({ id: b.dataset.clear, song: null }, 'Cleared');
     else if (b.dataset.use) { const id = pickFor; closePick(); saveMoment({ id, song: { key: b.dataset.use } }, '🎵 Saved'); }
+    else if (b.dataset.ut !== undefined) { const id = pickFor; closePick(); saveMoment({ id, song: { title: b.dataset.ut, artist: b.dataset.ua || '' } }, '🎵 Saved'); }
+    else if (b.dataset.mv) {
+      const ids = st.moments.map((m) => m.id), i = ids.indexOf(b.dataset.id);
+      act(() => call('/timeline', { order: moveIn(ids, i, b.dataset.mv) }));
+    } else if (b.dataset.cremove) {
+      const m = st.moments.find((x) => x.id === b.dataset.cremove);
+      if (m && confirm(`Remove “${m.label}” from your timeline?`)) act(() => call('/timeline', { remove: m.id }), 'Removed');
+    } else if (b.dataset.crename) {
+      const m = st.moments.find((x) => x.id === b.dataset.crename); if (!m) return;
+      const label = (prompt('New name', m.label) || '').trim();
+      if (label && label !== m.label) act(() => call('/timeline', { rename: m.id, label }), 'Renamed');
+    } else if (b.dataset.iv) {
+      const i = Number(b.dataset.i);
+      intros = b.dataset.iv === 'rm' ? intros.filter((_, j) => j !== i) : moveIn(intros, i, b.dataset.iv);
+      markIntros(); renderIntros();
+    }
     else if (b.dataset.sugg) { $('aIn').value = b.dataset.sugg; $('aSugg').innerHTML = ''; }
   });
   document.addEventListener('change', (e) => {
@@ -221,6 +312,12 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
       saveMoment({ id: ds.mnote, note: t.value.trim() }, 'Note saved');
     } else if (ds.choice) {
       saveMoment({ id: ds.choice, choice: t.value }, 'Saved');
+    } else if (ds.mtime) {
+      saveMoment({ id: ds.mtime, time: t.value }, t.value ? '🕗 Time saved' : 'Time cleared');
+    } else if (ds.mskip) {
+      saveMoment({ id: ds.mskip, skip: t.checked }, t.checked ? 'Skipped' : 'Back on the timeline');
+    } else if (t.id === 'cleanIn') {
+      act(() => call('/settings', { clean: t.checked }), t.checked ? '🧼 Clean only is on' : 'Clean only is off');
     } else if (t.name === 'gr') {
       act(() => call('/settings', { guest_requests: t.value }), t.value === 'off' ? 'Guest requests turned off' : 'Saved');
     }
@@ -276,7 +373,8 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
       apply(await call('')); $('main').hidden = false;
       const h = location.hash.slice(1);
       // After the party, open on what was played.
-      setTab(['must', 'nice', 'dnp', 'moments', 'guests', 'night'].includes(h) && (h !== 'night' || st.night) ? h : st.night && st.night.length ? 'night' : 'must');
+      setTab(['must', 'nice', 'dnp', 'moments', 'intros', 'guests', 'night'].includes(h) && (h !== 'night' || st.night) ? h : st.night && st.night.length ? 'night' : 'must');
+      call('/ideas').then((j) => { ideas = j; renderResults(); }).catch(() => {});
     }
     catch (e) { $('err').hidden = false; $('err').textContent = e.message; $('eventName').textContent = ''; return; }
     try {

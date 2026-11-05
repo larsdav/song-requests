@@ -5,6 +5,7 @@ document.getElementById('print').onclick = () => window.print();
 const GR = { free: 'Yes, freely', discretion: "Yes, DJ's discretion", off: 'No (guest page closed)' };
 const pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const CH = { yes: 'Yes', no: 'No', more: 'Tell me more' };
+const clock = (t) => { if (!/^\d{2}:\d{2}$/.test(t || '')) return ''; const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 
 // "124 BPM · Am" from the library's track facts ("bpm|key|year|genre|seconds", one per version).
 function bpmKey(info) {
@@ -35,19 +36,25 @@ function songTable(rows, empty) {
   const date = new Date(ev.date + 'T12:00:00');
   const dateText = isNaN(date) ? ev.date : date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   document.title = `Run sheet · ${ev.name} · ${ev.date}`;
-  const moments = d.moments.map((m, i) => {
+  // The couple's timeline in their order; moments they're not doing are listed in one line under it.
+  const onDay = d.moments.filter((m) => !m.skip), skipped = d.moments.filter((m) => m.skip);
+  const moments = onDay.map((m, i) => {
     const has = m.title || m.note || m.choice;
-    return `<tr><td class="n">${i + 1}</td><td class="m">${esc(m.label)}</td><td>${m.choice ? `<b>${esc(CH[m.choice])}</b>${m.title ? '<br>' : ''}` : ''}${song(m)}${!has ? '<span class="empty">—</span>' : ''}${m.note ? `<div class="nt">📝 ${esc(m.note)}</div>` : ''}</td><td class="bk">${esc(bpmKey(m.info))}</td></tr>`;
+    return `<tr><td class="n">${i + 1}</td><td class="tm">${esc(clock(m.time))}</td><td class="m">${esc(m.label)}</td><td>${m.choice ? `<b>${esc(CH[m.choice])}</b>${m.title ? '<br>' : ''}` : ''}${song(m)}${!has ? '<span class="empty">—</span>' : ''}${m.note ? `<div class="nt">📝 ${esc(m.note)}</div>` : ''}</td><td class="bk">${esc(bpmKey(m.info))}</td></tr>`;
   }).join('');
+  const intros = d.intros || [];
   const artists = d.rules.filter((x) => x.kind === 'artist'), genres = d.rules.filter((x) => x.kind === 'genre' || x.kind === 'bucket');
   const chips = (xs, f) => (xs.length ? `<div class="chips">${xs.map((x) => `<span class="chip">${f(x)}</span>`).join('')}</div>` : '<p class="empty">None</p>');
   out.innerHTML = `<div class="page">
     <h1>${esc(ev.display_name || ev.name)}</h1>
     <p class="sub">${esc(dateText)}${ev.display_name && ev.display_name !== ev.name ? ` · ${esc(ev.name)}` : ''}</p>
-    <div class="meta"><span>Guest requests: <b>${esc(GR[d.guest_requests] || GR.free)}</b>${d.guest_requests_by ? ` (set by ${d.guest_requests_by === 'dj' ? 'DJ' : 'couple'})` : ''}</span><span>Must Play: <b>${d.must.length}</b></span><span>Nice to Play: <b>${d.nice.length}</b></span><span>Do Not Play: <b>${pl(d.dnp.length, 'song')}, ${pl(artists.length, 'artist')}, ${pl(genres.length, 'genre')}</b></span></div>
+    <div class="meta"><span>Guest requests: <b>${esc(GR[d.guest_requests] || GR.free)}</b>${d.guest_requests_by ? ` (set by ${d.guest_requests_by === 'dj' ? 'DJ' : 'couple'})` : ''}</span><span>Must Play: <b>${d.must.length}</b></span><span>Nice to Play: <b>${d.nice.length}</b></span><span>Do Not Play: <b>${pl(d.dnp.length, 'song')}, ${pl(artists.length, 'artist')}, ${pl(genres.length, 'genre')}</b></span>${d.clean ? '<span><b>🧼 Clean only</b></span>' : ''}</div>
 
-    <h2>Special moments</h2>
-    <table><thead><tr><th>#</th><th>Moment</th><th>Song &amp; notes</th><th>BPM / key</th></tr></thead><tbody>${moments}</tbody></table>
+    <h2>Timeline</h2>
+    <table><thead><tr><th>#</th><th>Time</th><th>Moment</th><th>Song &amp; notes</th><th>BPM / key</th></tr></thead><tbody>${moments}</tbody></table>
+    ${skipped.length ? `<p class="skipped">Not doing: ${skipped.map((m) => esc(m.label)).join(', ')}</p>` : ''}
+    ${intros.length ? `<h2>Introductions (${intros.length})</h2><table><thead><tr><th>#</th><th>Name(s)</th><th>Role</th><th>Say it</th></tr></thead><tbody>${intros.map((x, i) =>
+      `<tr><td class="n">${i + 1}</td><td><b>${esc(x.who)}</b></td><td>${esc(x.role)}</td><td class="say">${esc(x.say)}</td></tr>`).join('')}</tbody></table>` : ''}
     ${d.other ? `<h2>Anything else</h2><div class="other">${esc(d.other)}</div>` : ''}
 
     <h2>Must Play (${d.must.length})</h2>${songTable(d.must, 'No Must Play songs.')}

@@ -64,6 +64,26 @@
   .item .t.wrap{white-space:normal}
   @media (max-width:560px){ .row,.row3{grid-template-columns:1fr} }
   .night .rank{width:auto;min-width:68px;font-size:13px;white-space:nowrap;text-align:left}
+  .btn.xs{min-height:36px;min-width:36px;padding:0 10px;font-size:15px;border-radius:10px}
+  .moment .mgrow{flex:1}
+  .moment .mh{align-items:center}
+  .mtime{font:inherit;font-size:14px;padding:6px 8px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--text);min-height:36px;color-scheme:dark}
+  .mfoot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .skipme{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px;font-weight:700;margin-right:auto;cursor:pointer}
+  .skipme input{width:18px;height:18px;accent-color:var(--gold)}
+  .moment.skipped{opacity:.6;padding:10px 14px}
+  .moment.skipped .mh{margin:0}
+  .moment.skipped .mfoot{margin-top:6px}
+  .ideas-h{list-style:none;display:flex;flex-direction:column;gap:2px;padding:4px 2px 8px}
+  .ideas-h small{color:var(--muted);font-size:13px}
+  .intros{padding:0;margin:0}
+  .mtl{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px}
+  .intro{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin:0 0 8px;list-style:none}
+  .intro .num{color:var(--gold);font-weight:800;min-width:20px;padding-top:12px}
+  .intro .ifields{flex:1;display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px;min-width:0}
+  .intro input{width:100%;font:inherit;font-size:15px;padding:10px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg2);color:var(--text)}
+  .intro .iacts{display:flex;gap:4px;padding-top:4px}
+  @media (max-width:560px){ .intro .ifields{grid-template-columns:1fr} .intro{flex-wrap:wrap} .intro .iacts{width:100%;justify-content:flex-end} }
 </style>
 </head>
 <body>
@@ -76,6 +96,7 @@
   </header>
   <div id="err" class="closed" hidden></div>
   <div id="ro" class="banner paused" hidden>🔒 This event is archived, so the lists are read-only now.</div>
+  <div id="lockNote" class="banner window" hidden></div>
 
   <div id="main" hidden>
     <p class="hint" style="margin:-6px 0 14px">This page is private to you two and your DJ. Guests can't see it, and you won't see guest requests here.</p>
@@ -83,7 +104,8 @@
       <button data-t="must" class="on">⭐ Must Play <span id="nMust"></span></button>
       <button data-t="nice">🙂 Nice to Play <span id="nNice"></span></button>
       <button data-t="dnp">🚫 Do Not Play <span id="nDnp"></span></button>
-      <button data-t="moments">💃 Moments <span id="nMom"></span></button>
+      <button data-t="moments">💃 Timeline <span id="nMom"></span></button>
+      <button data-t="intros">📣 Introductions <span id="nIntro"></span></button>
       <button data-t="guests">🎤 Guest requests</button>
       <button data-t="night" id="nightTab" hidden>🎶 Your night <span id="nNight"></span></button>
     </div>
@@ -145,14 +167,36 @@
     </section>
 
     <section id="t-moments" hidden>
-      <p class="hint" style="text-align:left;margin:0 0 12px">Pick a song for each moment that applies to your day, in the order they happen. Skip anything that doesn't apply. Everything saves as you go.</p>
+      <p class="hint" style="text-align:left;margin:0 0 12px">Your day, in order. Pick a song for each moment, add rough times if you know them, tick <b>Not doing this</b> for anything that doesn't apply, and use ↑ ↓ to match your order. Everything saves as you go.</p>
       <div id="moments"></div>
+      <form id="ownForm" class="panel">
+        <h2>➕ Add to your timeline</h2>
+        <p class="muted">Anything else your DJ should know is happening, like Dinner, Toasts, Slideshow or a Cultural tradition. It's added at the end; use ↑ to move it.</p>
+        <div class="row3" style="grid-template-columns:1fr auto">
+          <div class="f"><label for="ownIn">What's happening</label><input id="ownIn" maxlength="40" placeholder="e.g. Toasts" autocomplete="off"></div>
+          <button class="btn" id="ownAdd" style="min-height:50px">Add</button>
+        </div>
+        <p class="hint" id="ownHint" style="text-align:left;margin:6px 0 0"></p>
+      </form>
       <form id="notesForm" class="panel">
         <h2>📝 Anything else</h2>
         <p class="muted">Anything else your DJ should know about the music.</p>
         <div class="f"><textarea id="n_other" maxlength="1000" placeholder="e.g. Lots of older relatives, keep it clean before 9pm"></textarea></div>
         <div style="margin-top:12px;display:flex;align-items:center"><button class="btn" id="notesSave" style="min-height:50px">Save</button><span class="saved" id="savedMsg"></span></div>
       </form>
+    </section>
+
+    <section id="t-intros" hidden>
+      <div class="panel">
+        <h2>📣 Introductions</h2>
+        <p class="muted">Who your DJ announces at the grand entrance, in the order they walk in. Pairs can share a row. Add how to say any name that's easy to get wrong. Finish with yourselves, the way you'd like to be introduced.</p>
+        <ol class="list intros" id="introList"></ol>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">
+          <button class="btn ghost" type="button" id="introAdd" style="min-height:48px">➕ Add a person or pair</button>
+          <button class="btn" type="button" id="introSave" style="min-height:48px" disabled>Save introductions</button>
+          <span class="saved" id="introDirty" hidden>Not saved yet</span>
+        </div>
+      </div>
     </section>
 
     <section id="t-night" hidden>
@@ -175,6 +219,10 @@
           <label class="opt"><input type="radio" name="gr" value="off"><div><b>No</b><span>The guest request page is turned off. Your DJ handles the music.</span></div></label>
         </form>
         <p class="muted" id="grBy" style="margin:6px 0 0"></p>
+      </div>
+      <div class="panel">
+        <h2>🧼 Keep it clean?</h2>
+        <label class="opt"><input type="checkbox" id="cleanIn"><div><b>Clean only</b><span>Guests won't find songs your DJ only has in explicit versions. Your DJ plays clean versions where they have them.</span></div></label>
       </div>
     </section>
   </div>

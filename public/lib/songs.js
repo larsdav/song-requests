@@ -120,7 +120,8 @@ const TITLE_COLS = ['title', 'name', 'song', 'track', 'track title', 'song title
 const ARTIST_COLS = ['artist', 'artists', 'artist name', 'performer'];
 // Optional DJ-only track facts in a table, stored as info "bpm|key|year|genre|seconds".
 const INFO_COLS = [['bpm', 'tempo'], ['key', 'musical key', 'initial key', 'camelot', 'key camelot'], ['year', 'release year'],
-  ['genre', 'genres'], ['time', 'length', 'duration', 'track length']];
+  ['genre', 'genres'], ['time', 'length', 'duration', 'track length'],
+  ['location', 'path', 'file', 'file path', 'filepath', 'filename', 'file name', 'relative path', 'full path']];
 const seconds = (v) => {
   const s = String(v || '').trim();
   if (/^\d+(:\d{1,2}){1,2}(\.\d+)?$/.test(s)) return String(s.split(':').reduce((t, p) => t * 60 + Math.floor(Number(p)), 0));
@@ -128,11 +129,25 @@ const seconds = (v) => {
   return n > 0 ? String(Math.round(n > 36000 ? n / 1000 : n)) : ''; // plain seconds, or milliseconds
 };
 const infoField = (v) => clean(v).replace(/\|/g, '/').slice(0, 30);
-export function makeInfo(bpm, key, year, genre, time) {
+// The file's location (6th field, only when known) lets playlist exports point DJ software at the real file.
+export const pathField = (v) => String(v ?? '').replace(/[\u0000-\u001f|]/g, '').trim().slice(0, 400);
+export function makeInfo(bpm, key, year, genre, time, path) {
   const b = Number(String(bpm || '').replace(',', '.'));
-  const info = [b > 0 ? String(Math.round(b * 10) / 10) : '', infoField(key), /^\d{4}$/.test(String(year || '').trim()) ? String(year).trim() : '', infoField(genre), seconds(time)].join('|');
+  let info = [b > 0 ? String(Math.round(b * 10) / 10) : '', infoField(key), /^\d{4}$/.test(String(year || '').trim()) ? String(year).trim() : '', infoField(genre), seconds(time)].join('|');
+  const loc = pathField(path);
+  if (loc) info += '|' + loc;
   return info === '||||' ? '' : info;
 }
+// Track facts "bpm|key|year|genre|seconds|path" -> file location ('' if none).
+export const pathOf = (info) => String(info || '').split('|').slice(5).join('|');
+export const secondsOf = (info) => Number(String(info || '').split('|')[4]) || 0;
+
+// Explicit versions: a version tag (in brackets, or after " - ") saying Dirty / Explicit / Uncensored.
+// "Dirty Diana" or "Dirty Dancing" are titles, not tags, so they don't count.
+const EXPLICIT_TAG = /[([{][^)\]}]*\b(dirty|explicit|uncensored|nsfw)\b|\s[-–—]\s.*\b(dirty|explicit|uncensored)\b/i;
+export const isExplicitVersion = (title) => EXPLICIT_TAG.test(String(title || ''));
+// A song is hidden on a clean-only night when every version the DJ has is explicit (no clean or plain version).
+export const explicitOnly = (versions) => !!versions.length && versions.every((v) => isExplicitVersion(v.title));
 
 /**
  * Parse a song list. Accepts:
@@ -345,3 +360,6 @@ for (const b of GENRE_BUCKETS) for (const g of b.genres) { const k = normGenre(g
 export const bucketValue = (name) => normGenre(name);
 export const bucketOf = (genre) => BUCKET_BY_GENRE.get(normGenre(genre)) || '';
 export const bucketByValue = (value) => GENRE_BUCKETS.find((b) => bucketValue(b.name) === value) || null;
+
+// Couple's timeline extras: their own timeline items (e.g. Dinner, Toasts) and the introductions list.
+export const PLAN_LIMITS = { custom: 12, customLabel: 40, intros: 40, introWho: 120, introRole: 60, introSay: 120 };

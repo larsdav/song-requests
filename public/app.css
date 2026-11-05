@@ -141,3 +141,10 @@ h2 .count.full{background:var(--pink);color:#fff}
 @keyframes pa-pulse{50%{transform:scale(1.06)}}
 @keyframes pa-pop{from{transform:scale(.7);opacity:0}}
 @media (prefers-reduced-motion:reduce){.pa-eq i{animation:none;height:44px}.pa-go,.play-alert.open .pa-card{animation:none}}
+/* Ask the DJ for a song that isn't in the library */
+.sheet .askin{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg);color:var(--text);outline:none;margin:0 0 12px}
+.sheet .askin:focus{border-color:var(--gold)}
+.sheet .err{color:var(--red);font-size:14px;min-height:1em;margin:6px 0 0}
+.item.askrow{border-style:dashed;background:transparent}
+.item.askrow .t{font-size:15px}
+.badge.asked{color:var(--gold);border-color:color-mix(in srgb,var(--gold) 45%,transparent)}

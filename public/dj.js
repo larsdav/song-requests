@@ -1,4 +1,4 @@
-import { parseSongList, libSongs, MOMENTS, GUEST_REQUESTS } from '/lib/songs.js';
+import { parseSongList, libSongs, GUEST_REQUESTS } from '/lib/songs.js';
 import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 
@@ -129,6 +129,17 @@ const ago = (ms) => {
   if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago';
   return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 };
+// "3h ago", "2 days ago" (couple activity)
+const since = (ms) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  const d = Math.floor(s / 86400); return d === 1 ? 'yesterday' : `${d} days ago`;
+};
+const clock = (t) => { if (!/^\d{2}:\d{2}$/.test(t || '')) return ''; const [h, mi] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(mi).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+function saveBlob(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
 const fmtDate = (iso) => { const d = new Date(iso + 'T12:00:00'); return isNaN(d) ? iso : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
 const current = () => events.find((e) => e.id === eventId);
 
@@ -225,7 +236,7 @@ function renderEventList() {
       <div class="votes" style="font-size:20px">${e.queued}<small>queued</small></div>
       <div class="meta">
         <div class="t">${e.color ? `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${esc(e.color)};margin-right:6px"></span>` : ''}${esc(e.name)}${e.status === 'archived' ? '<span class="tag archived">archived</span>' : ''}${e.id === eventId ? '<span class="tag played">selected</span>' : ''}</div>
-        <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}</div>
+        <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}${e.plan_edited_at ? ` · 💍 couple edited ${esc(since(e.plan_edited_at))}` : e.plan_seen_at ? ` · 💍 couple opened ${esc(since(e.plan_seen_at))}` : ''}${e.plan_lock ? ` · ${e.plan_locked ? '🔒 planning closed' : `🗓️ planning closes ${esc(fmtDate(e.plan_lock))}`}` : ''}${e.clean_only ? ' · 🧼 clean' : ''}</div>
         <div class="when"><code>/e/${esc(e.slug)}</code>${e.open_label || e.close_label ? ` · 🕗 ${e.open_label ? 'opens ' + esc(e.open_label) : ''}${e.open_label && e.close_label ? ', ' : ''}${e.close_label ? 'closes ' + esc(e.close_label) : ''}` : ''}</div>
         ${pageLinks(e)}
       </div>
@@ -241,6 +252,7 @@ function resetEventForm() {
   $('eventForm').reset();
   $('evNoColor').checked = true; $('evColor').value = '#f5c66b';
   $('evMustLimit').value = '25'; $('evWelcomeN').textContent = '0/140'; $('evGr').value = 'free'; $('evGrBy').textContent = '';
+  $('evLock').value = ''; $('evClean').checked = false;
   $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
   $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
   $('planBox').hidden = true;
@@ -250,7 +262,8 @@ $('evWelcome').addEventListener('input', () => { $('evWelcomeN').textContent = `
 $('eventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value,
-    display_name: $('evDisplay').value.trim(), welcome: $('evWelcome').value.trim(), hashtag: $('evHashtag').value.trim(), must_limit: $('evMustLimit').value === '' ? 25 : Number($('evMustLimit').value) };
+    display_name: $('evDisplay').value.trim(), welcome: $('evWelcome').value.trim(), hashtag: $('evHashtag').value.trim(), must_limit: $('evMustLimit').value === '' ? 25 : Number($('evMustLimit').value),
+    plan_lock: $('evLock').value, clean: $('evClean').checked };
   const ed = editingId && events.find((x) => x.id === editingId);
   if (ed ? (ed.guest_requests || 'free') !== $('evGr').value : $('evGr').value !== 'free') body.guest_requests = $('evGr').value; // only send a change (marks it as set by the DJ)
   const slug = $('evSlug').value.trim().toLowerCase();
@@ -279,6 +292,7 @@ $('eventList').addEventListener('click', async (e) => {
     $('evDisplay').value = ev.display_name || ''; $('evWelcome').value = ev.welcome || ''; $('evHashtag').value = ev.hashtag || '';
     $('evGr').value = ev.guest_requests || 'free'; $('evGrBy').textContent = ev.guest_requests_by ? `Last set by ${ev.guest_requests_by === 'dj' ? 'you' : 'the couple'}` : '';
     $('evMustLimit').value = String(ev.must_limit ?? 25); $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`;
+    $('evLock').value = ev.plan_lock || ''; $('evClean').checked = !!ev.clean_only;
     $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev); setOpen($('planOpen'), planUrl(ev));
     $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
     $('evHint').textContent = 'Changing the guest link name breaks QR cards you already printed for this event.';
@@ -316,6 +330,7 @@ function render() {
   $('addReq').hidden = !(tab === 'queue' && ev && ev.status === 'active');
   $('pause').checked = !!(ev && ev.paused);
   $('pause').disabled = !ev || ev.status !== 'active';
+  renderAsks();
   if (tab !== 'queue' && tab !== 'done') return;
   const rows = tab === 'queue' ? queue : done;
   if (!ev) { $('list').innerHTML = '<li class="empty">No events yet — create one in the Events tab.</li>'; return; }
@@ -334,6 +349,37 @@ function render() {
         : `<button class="btn ghost" data-a="undo" data-key="${esc(r.key)}">↩ Undo</button>`}</div>
     </li>`).join('');
 }
+
+// Songs guests asked for that aren't in the library: open ones in Queue, answered ones in Done.
+const ASK_TAG = { new: ['asked', 'new'], ok: ['ok', 'will play'], played: ['played', 'played'], no: ['skipped', 'passed'] };
+function renderAsks() {
+  const asks = data.asks || [];
+  const rows = tab === 'queue' ? asks.filter((a) => a.status === 'new' || a.status === 'ok') : tab === 'done' ? asks.filter((a) => a.status === 'played' || a.status === 'no').sort((a, b) => b.updated_at - a.updated_at) : [];
+  $('askPanel').hidden = !rows.length;
+  $('askCnt').textContent = String(rows.length);
+  $('askList').innerHTML = rows.map((a) => {
+    const [cls, label] = ASK_TAG[a.status] || ASK_TAG.new;
+    const others = a.voters.map((n) => n || 'guest');
+    const btns = a.status === 'new' ? [['ok', '👍 Will play', 'now'], ['played', '✓ Played', 'play'], ['no', '✕ Pass', 'skip']]
+      : a.status === 'ok' ? [['played', '✓ Played', 'play'], ['no', '✕ Pass', 'skip'], ['new', '↩', 'ghost']]
+      : [['ok', '↩ Undo', 'ghost'], ['remove', '🗑 Remove', 'ghost']];
+    return `<li class="item"><div class="votes">${a.count}<small>ask${a.count === 1 ? '' : 's'}</small></div>
+      <div class="meta"><div class="t">${esc(a.title)}<span class="tag ${cls}">${label}</span><span class="tag free">not in library</span></div><div class="a">${esc(a.artist || '— no artist given')}</div>
+        <div class="by">🙋 Asked by <b>${esc(a.by || 'a guest')}</b>${others.length ? ` <button type="button" class="byx" data-voters>+${others.length}</button><div class="voters" hidden>Also asked: ${others.map(esc).join(', ')}</div>` : ''}</div>
+        <div class="when">asked ${ago(a.created_at)}</div>${a.notes.length ? `<div class="notes">${a.notes.map(noteLine).join('')}</div>` : ''}</div>
+      <div class="acts">${btns.map(([act, t, c]) => `<button class="btn ${c}" data-ask="${act}" data-key="${esc(a.key)}">${t}</button>`).join('')}</div></li>`;
+  }).join('');
+}
+$('askList').addEventListener('click', async (e) => {
+  const vx = e.target.closest('button[data-voters]');
+  if (vx) { const l = vx.nextElementSibling; l.hidden = !l.hidden; return; }
+  const b = e.target.closest('button[data-ask]'); if (!b) return;
+  if (b.dataset.ask === 'remove' && !confirm('Remove this ask? Guests who asked stop seeing it on their phone.')) return;
+  b.disabled = true;
+  try { await api(`/api/dj/events/${eventId}/ask`, { method: 'POST', body: JSON.stringify({ key: b.dataset.key, action: b.dataset.ask }) }); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  refresh();
+});
 
 async function refresh() {
   const ev = current();
@@ -376,6 +422,7 @@ async function applyFull(ev, id, reqs) {
     Object.assign(ev, reqs.event);
     // new-request alert
     const keys = new Set(reqs.requests.map((r) => r.key));
+    for (const a of reqs.asks || []) keys.add('ask:' + a.key); // a guest asked for a song that isn't in the library
     const prev = seen.get(id);
     if (prev) { let fresh = 0; for (const k of keys) if (!prev.has(k)) fresh++; if (fresh) { chime(); toast(`🎵 ${fresh} new request${fresh > 1 ? 's' : ''}`); } }
     seen.set(id, keys);
@@ -447,11 +494,29 @@ $('exportBtn').onclick = async () => {
     if (!r.ok) throw new Error('Export failed');
     const renewed = r.headers.get('x-dj-token');
     if (renewed) { token = renewed; localStorage.setItem('sr_dj_token', token); }
-    const blob = await r.blob();
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `requests-${ev.slug}-${ev.date}.csv`;
-    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    saveBlob(await r.blob(), `requests-${ev.slug}-${ev.date}.csv`);
   } catch (err) { toast(err.message, true); }
 };
+// Couple tab → Export: M3U8 playlists (need file locations), CSV and a text tracklist.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-exp]'); if (!b) return;
+  const ev = current(); if (!ev) return;
+  b.disabled = true;
+  try {
+    const r = await fetch(`/api/dj/events/${ev.id}/playlist?list=${encodeURIComponent(b.dataset.exp)}&format=${encodeURIComponent(b.dataset.fmt)}`, { headers: { authorization: 'Bearer ' + token } });
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok) throw new Error('Export failed');
+    const renewed = r.headers.get('x-dj-token');
+    if (renewed) { token = renewed; localStorage.setItem('sr_dj_token', token); }
+    const name = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || `${ev.slug}.${b.dataset.fmt}`;
+    const found = Number(r.headers.get('x-found') || 0), total = Number(r.headers.get('x-total') || 0);
+    saveBlob(await r.blob(), name);
+    if (!total) toast('Downloaded, but that list is empty so far', true);
+    else if (b.dataset.fmt === 'm3u8') toast(found === total ? `⬇️ All ${total} songs have a file location` : `⬇️ ${found} of ${total} songs have a file location. The rest are listed as NOT FOUND.`, found < total);
+    else toast(`⬇️ Downloaded ${total} songs`);
+  } catch (err) { toast(err.message, true); }
+  b.disabled = false;
+});
 
 // ---------- tabs ----------
 function setTab(t) {
@@ -568,13 +633,26 @@ function renderMust() {
   $('nicePlayed').textContent = plan.nice.length ? `${nPlayed(plan.nice)} played` : '';
   const g = plan.guest_requests || 'free';
   $('planGr').innerHTML = `🎤 Guest requests: <span class="grbadge ${g}">${esc(GUEST_REQUESTS[g])}</span>${plan.guest_requests_by ? ` <span class="muted">set by ${plan.guest_requests_by === 'dj' ? 'you' : 'the couple'} · change it in Events → Edit</span>` : ''}`;
-  const by = new Map(plan.moments.map((m) => [m.id, m]));
-  $('planMoments').innerHTML = MOMENTS.map((M) => {
-    const m = by.get(M.id) || {};
+  // Timeline in the couple's order, with times; their own items are marked, skipped moments fade out.
+  $('planMoments').innerHTML = (plan.moments || []).map((m) => {
     const has = m.title || m.note || m.choice;
     const ch = m.choice ? ({ yes: 'Yes', no: 'No', more: 'Tell me more' })[m.choice] : '';
-    return `<div class="${has ? '' : 'empty'}"><b>${esc(M.label)}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
+    if (m.skip) return `<div class="skip"><b>${esc(m.label)}</b>Not doing this</div>`;
+    return `<div class="${has || m.time ? '' : 'empty'}">${m.time ? `<span class="tm">${esc(clock(m.time))}</span>` : ''}<b>${esc(m.label)}${m.custom ? ' · their item' : ''}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
   }).join('');
+  const intros = plan.intros || [];
+  $('introPanel').hidden = !intros.length;
+  $('introCnt').textContent = String(intros.length);
+  $('planIntros').innerHTML = intros.map((x) => `<li><b>${esc(x.who)}</b>${x.role ? ` <span class="muted">· ${esc(x.role)}</span>` : ''}${x.say ? ` · say <span class="say">“${esc(x.say)}”</span>` : ''}</li>`).join('');
+  const act = [plan.plan_seen_at ? `👀 Couple last opened their page <b>${esc(since(plan.plan_seen_at))}</b>` : "👀 The couple hasn't opened their page yet",
+    plan.plan_edited_at ? `✏️ Last change <b>${esc(since(plan.plan_edited_at))}</b>` : '✏️ No changes yet'];
+  if (plan.plan_lock) act.push(plan.locked ? `🔒 Planning closed ${esc(fmtDate(plan.plan_lock))}` : `🗓️ Planning closes <b>${esc(fmtDate(plan.plan_lock))}</b>`);
+  else act.push('🗓️ No planning deadline (set one in Events → Edit)');
+  if (plan.clean) act.push('🧼 Clean only');
+  $('planActivity').innerHTML = act.map((x) => `<span>${x}</span>`).join('');
+  const ch = plan.changes || [];
+  $('nChanges').textContent = ch.length ? `(${ch.length >= 60 ? '60+' : ch.length})` : '';
+  $('planChanges').innerHTML = ch.length ? ch.map((c) => `<li>${esc(c.line)}<small>${esc(since(c.at))}</small></li>`).join('') : '<li class="muted">Nothing yet. Changes show here (and in your daily email) as the couple plans.</li>';
   $('planNotes').innerHTML = plan.other ? `<div><b>Anything else</b>${esc(plan.other)}</div>` : '';
   $('mustList').innerHTML = plan.must.length ? plan.must.map((m) => mustRow(m, '⭐')).join('')
     : '<li class="empty">No Must Play songs yet. Share the planning link with the couple.</li>';
@@ -627,6 +705,17 @@ $('regroupBtn').onclick = async () => {
   } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
   $('regroupBtn').disabled = false;
 };
+$('rootForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { const j = await api('/api/dj/settings', { method: 'POST', body: JSON.stringify({ music_root: $('musicRoot').value }) }); $('musicRoot').value = j.music_root; toast(j.music_root ? 'Music folder saved' : 'Music folder cleared'); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+});
+$('emailTest').onclick = async () => {
+  $('emailTest').disabled = true;
+  try { const j = await api('/api/dj/email-test', { method: 'POST', body: '{}' }); toast(`📧 Sent to ${j.to}${j.events ? ` (changes for ${j.events} event${j.events === 1 ? '' : 's'})` : ''}`); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  $('emailTest').disabled = false;
+};
 async function loadLibraryStatus() {
   try {
     const s = await api('/api/dj/library');
@@ -636,6 +725,10 @@ async function loadLibraryStatus() {
     $('regroupBox').hidden = !!s.grouped;
     $('libUpdated').textContent = s.updated ? new Date(s.updated).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never';
     $('libSource').textContent = s.source || '—';
+    if (document.activeElement !== $('musicRoot')) $('musicRoot').value = s.music_root || '';
+    $('libPaths').textContent = s.paths ? `✅ ${s.paths.toLocaleString()} of ${s.count.toLocaleString()} tracks in the current library have a file location.` : '⚠️ The current library has no file locations yet, so .m3u8 exports list every song as NOT FOUND. Re-upload with a Location column.';
+    $('emailStatus').textContent = s.email ? '✅ Email is set up on the server (MAIL_TO in wrangler.toml).' : "⚠️ Email isn't set up on the server (the EMAIL binding and MAIL_TO in wrangler.toml).";
+    $('emailTest').disabled = !s.email;
   } catch {}
 }
 async function parseSelected() {

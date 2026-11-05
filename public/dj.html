@@ -116,6 +116,20 @@
   .moms div{background:var(--bg);border-radius:12px;padding:10px 12px;border:1px solid var(--line)}
   .moms b{display:block;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
   .moms .empty{opacity:.55}
+  .moms .skip{opacity:.45}
+  .moms .tm{float:right;color:var(--gold);font-weight:800;font-size:13px}
+  .intro-list{margin:0;padding-left:22px}
+  .intro-list li{padding:4px 0;border-bottom:1px solid var(--line)}
+  .intro-list .say{color:var(--gold);font-weight:700}
+  .changes{list-style:none;margin:8px 0 0;padding:0;max-height:340px;overflow:auto}
+  .changes li{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+  .changes li small{color:var(--muted);margin-left:6px;white-space:nowrap}
+  details.panel > summary{cursor:pointer;font-weight:800;font-size:16px}
+  .askpanel h3{margin:0 0 4px}
+  .askpanel .item{border-style:dashed}
+  .tag.asked{background:#4a3a10;color:#ffe2a8} .tag.ok{background:#173a3a;color:#bff3ea}
+  .activity{display:flex;flex-wrap:wrap;gap:4px 14px;margin:10px 0 0;font-size:14px;color:var(--muted)}
+  .activity b{color:var(--text)}
   @media (display-mode:standalone){ body{padding-top:env(safe-area-inset-top)} }
   @media (max-width:560px){ .item{flex-wrap:wrap} .acts{width:100%} .acts .btn{flex:1} .top h1{font-size:24px} }
 </style>
@@ -168,6 +182,11 @@
 
     <section id="tab-list">
       <button type="button" class="banner mustleft" id="mustLeft" hidden></button>
+      <div class="panel askpanel" id="askPanel" hidden>
+        <h3>🙋 Asked for, not in the library <span class="count" id="askCnt"></span></h3>
+        <p class="muted" style="margin:0 0 8px">Guests typed these in. 👍 tells them you're on it; ✓ Played or ✕ Pass shows on their phone too.</p>
+        <ul class="list" id="askList"></ul>
+      </div>
       <details class="panel addreq" id="addReq">
         <summary>➕ Add a request <span class="muted">(a guest asked in person)</span></summary>
         <div class="rform" style="margin-top:10px"><input id="addQ" type="search" placeholder="Search the library…" autocomplete="off" aria-label="Search the library"><input id="addName" maxlength="30" placeholder="For (name, optional)" autocomplete="off" aria-label="Requested by" style="max-width:200px"></div>
@@ -183,8 +202,25 @@
         <p class="muted">Send the couple their private planning link. They can add Must Play, Nice to Play and Do Not Play songs, pick songs for special moments, and choose whether guests can request. They can't see guest requests, names or DJ controls.</p>
         <div class="linkbox"><code id="mustPlanUrl"></code><a class="btn ghost" id="mustPlanOpen" target="_blank" rel="noopener">↗ Open</a><button class="btn ghost" data-plan="copy">📋 Copy link</button></div>
         <p class="muted" id="planGr" style="margin:10px 0 0"></p>
+        <div class="activity" id="planActivity"></div>
       </div>
-      <div class="panel" id="planNotesPanel"><h3>💃 Special moments</h3><div class="moms" id="planMoments"></div><div class="pn" id="planNotes" style="margin-top:10px"></div></div>
+      <details class="panel" id="changesPanel">
+        <summary>🕘 What the couple changed <span class="count" id="nChanges"></span></summary>
+        <ul class="changes" id="planChanges"></ul>
+      </details>
+      <div class="panel">
+        <h3>⬇️ Export for your DJ software</h3>
+        <p class="muted" id="expHint">M3U8 playlists point at your music files, so Serato, rekordbox and most DJ apps can import them as crates or playlists. They need file locations in your library upload (see Library → Playlist exports). The CSV and text tracklists work either way.</p>
+        <div class="toolbar" style="margin:0;padding:0">
+          <button class="btn ghost" type="button" data-exp="moments" data-fmt="m3u8">💃 Timeline .m3u8</button>
+          <button class="btn ghost" type="button" data-exp="must" data-fmt="m3u8">⭐ Must Play .m3u8</button>
+          <button class="btn ghost" type="button" data-exp="nice" data-fmt="m3u8">🙂 Nice to Play .m3u8</button>
+          <button class="btn ghost" type="button" data-exp="all" data-fmt="csv">📄 Everything .csv</button>
+          <button class="btn ghost" type="button" data-exp="all" data-fmt="txt">📝 Tracklist .txt</button>
+        </div>
+      </div>
+      <div class="panel" id="planNotesPanel"><h3>💃 Timeline</h3><div class="moms" id="planMoments"></div><div class="pn" id="planNotes" style="margin-top:10px"></div></div>
+      <div class="panel" id="introPanel"><h3>📣 Introductions <span class="count" id="introCnt"></span></h3><ol class="intro-list" id="planIntros"></ol></div>
       <h3>⭐ Must Play <span class="count" id="mustCnt"></span> <small class="muted" id="mustPlayed"></small></h3>
       <p class="muted" style="margin:-4px 0 8px">Tick songs as you play them. Requests you mark Playing or Played count by themselves.</p>
       <ul class="list" id="mustList"></ul>
@@ -223,6 +259,8 @@
           <div class="field wide"><label for="evWelcome">Welcome line · optional <span class="muted" id="evWelcomeN">0/140</span></label><input id="evWelcome" maxlength="140" placeholder="Welcome to our wedding! Get your dancing shoes on 💃"></div>
           <div class="field"><label for="evMustLimit">Couple's Must Play limit</label><input id="evMustLimit" type="number" min="0" max="150" step="1" value="25" inputmode="numeric"><small class="muted">0 = no limit</small></div>
           <div class="field"><label for="evGr">Guest requests</label><select id="evGr"><option value="free">Yes, freely</option><option value="discretion">Yes, DJ's discretion</option><option value="off">No (guest page closed)</option></select><small class="muted" id="evGrBy"></small></div>
+          <div class="field"><label for="evLock">Couple's planning deadline · optional</label><input id="evLock" type="date"><small class="muted">Their page turns read-only the day after</small></div>
+          <div class="field"><label for="evClean">Clean only</label><label class="muted" style="display:flex;gap:8px;align-items:center;min-height:48px;margin:0"><input type="checkbox" id="evClean" style="width:22px;height:22px"> Hide songs I only have in explicit versions</label><small class="muted" id="evCleanBy"></small></div>
           <div class="field"><label for="evOpen">Requests open · optional</label><input id="evOpen" type="datetime-local"></div>
           <div class="field"><label for="evClose">Requests close · optional</label><input id="evClose" type="datetime-local"></div>
           <div style="display:flex;gap:8px;align-items:flex-end">
@@ -264,6 +302,21 @@
         <div id="libPreview" class="muted" style="margin:12px 0"></div>
         <div class="progress" id="libProgress" hidden><div></div></div>
         <div style="display:flex;gap:8px;margin-top:12px"><button class="btn" id="libUpload" disabled style="min-height:52px;font-size:16px">Upload &amp; replace library</button></div>
+      </div>
+      <div class="panel">
+        <h3>⬇️ Playlist exports</h3>
+        <p class="muted">For the Couple tab's .m3u8 exports, include each track's file location in your library upload: a <b>Location</b> / <b>Path</b> column in a CSV, or <code>relative_path</code> for <code>scripts/convert-library.mjs</code>. Locations relative to your music folder are joined to the folder below.</p>
+        <p class="muted" id="libPaths"></p>
+        <form id="rootForm" class="grid" style="grid-template-columns:1fr auto;align-items:end">
+          <div class="field"><label for="musicRoot">Music folder on your DJ computer</label><input id="musicRoot" maxlength="300" placeholder="/Users/you/Music  or  D:\Music" autocomplete="off" spellcheck="false"></div>
+          <button class="btn" style="min-height:48px">Save</button>
+        </form>
+      </div>
+      <div class="panel">
+        <h3>📧 Planning emails</h3>
+        <p class="muted">Once a day (early morning) you get one email listing what each couple changed, plus reminders 7, 3 and 1 days before their planning deadline.</p>
+        <p class="muted" id="emailStatus"></p>
+        <button class="btn ghost" id="emailTest" type="button" style="min-height:48px">Send a test email now</button>
       </div>
       <div class="panel">
         <h3>🔐 Signed-in devices</h3>

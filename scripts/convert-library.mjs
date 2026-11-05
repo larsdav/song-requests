@@ -2,10 +2,10 @@
 // Turn a library export (JSON array of track objects, e.g. dumped from the cleanup spreadsheet's
 // "Tracks" sheet) into the importer's JSON format: [[title, artist, info], ...].
 //   node scripts/convert-library.mjs tracks.json out.json [--report=report.json]
-// info = "bpm|key|year|genre|seconds" (DJ view only; never sent to guests).
+// info = "bpm|key|year|genre|seconds[|file location]" (DJ view only; never sent to guests).
 // Messy-row rules are documented in README → "Converting a messy library".
 import { readFileSync, writeFileSync } from 'node:fs';
-import { clean, norm, songKey, groupKey, primaryArtist } from '../public/lib/songs.js';
+import { clean, norm, songKey, groupKey, primaryArtist, pathField } from '../public/lib/songs.js';
 
 const [inFile, outFile] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const reportFile = (process.argv.find((a) => a.startsWith('--report=')) || '').slice(9);
@@ -79,7 +79,9 @@ for (const r of tracks) {
   artist = fixTitle(artist);
   if (!title) { drop('empty title'); continue; }
   const bpm = Number(s(r.bpm)) ? String(Math.round(Number(s(r.bpm)))) : '';
-  const info = [bpm, s(r.musical_key), s(r.year).slice(0, 4), clean(s(r.genre)).slice(0, 30), dur ? String(Math.round(dur)) : ''].join('|');
+  let info = [bpm, s(r.musical_key), s(r.year).slice(0, 4), clean(s(r.genre)).slice(0, 30), dur ? String(Math.round(dur)) : ''].join('|');
+  const loc = pathField(s(r.location) || s(r.full_path) || s(r.path) || s(r.relative_path)); // lets playlist exports find the file
+  if (loc) info += '|' + loc;
   const fx = FIXUPS[`${norm(title)}|${norm(artist)}`]; if (fx) { [title, artist] = fx; fix('hand-fixed truncated artist'); }
   const key = songKey(title, artist);
   if (out.has(key)) { dupFiles++; continue; }

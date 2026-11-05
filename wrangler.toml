@@ -42,3 +42,15 @@ cpu_ms = 5000
 # Daily at 10:00 UTC (4–5 am Central): archive events dated 2+ days ago (autoArchive in src/worker.js).
 [triggers]
 crons = ["0 10 * * *"]
+
+# Daily planning email to the DJ (planDigest in src/worker.js): what couples changed, plus deadline reminders.
+# Sent through Cloudflare Email Routing on predigg.com; MAIL_TO must be a verified Email Routing destination.
+[[send_email]]
+name = "EMAIL"
+allowed_destination_addresses = ["therealdavidlarsen@gmail.com"]
+
+# Not secrets.
+[vars]
+MAIL_TO = "therealdavidlarsen@gmail.com"
+MAIL_FROM = "djbooth@predigg.com"
+APP_URL = "https://song-requests.therealdavidlarsen.workers.dev"

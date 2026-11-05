@@ -100,6 +100,25 @@
   </div>
 </div>
 
+<!-- ask for a song that isn't in the library -->
+<div class="sheet-bg" id="askSheet" aria-hidden="true">
+  <form class="sheet" role="dialog" aria-modal="true" aria-labelledby="askHead" id="askForm">
+    <h3 id="askHead">🙋 Ask the DJ for a song</h3>
+    <p class="a">It's not in the DJ's library yet. They'll see your ask and let you know here.</p>
+    <label for="askTitle">Song</label>
+    <input id="askTitle" class="askin" maxlength="120" placeholder="Song title" autocomplete="off" required>
+    <label for="askArtist">Artist</label>
+    <input id="askArtist" class="askin" maxlength="120" placeholder="Artist (helps the DJ find it)" autocomplete="off">
+    <label for="askNote">Note for the DJ (optional)</label>
+    <textarea id="askNote" maxlength="120" placeholder="e.g. The live version, for my sister 💛"></textarea>
+    <p class="err" id="askErr" role="alert"></p>
+    <div class="row">
+      <button class="btn ghost" id="askCancel" type="button">Cancel</button>
+      <button class="btn" id="askSend">Send to the DJ 🙋</button>
+    </div>
+  </form>
+</div>
+
 <!-- tip card (shown after a successful request, at most every few minutes) -->
 <div class="sheet-bg" id="tipSheet" aria-hidden="true">
   <div class="sheet tipcard" role="dialog" aria-modal="true">

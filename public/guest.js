@@ -20,6 +20,10 @@ import { createLive } from '/lib/live.js';
   let guestName = (checkGuestName(localStorage.getItem(nameKey) || '').name) || '';
   let blocked = new Set(); // keys hidden by the event's artist / genre Do Not Play rules
   let blockedRev = 0;
+  let explicit = new Set(), explicitLoaded = false; // clean-only nights: songs the DJ only has in explicit versions
+  // Songs this phone asked for that aren't in the library, with the DJ's answer (from /api/e/<slug>/asks).
+  const askedKey = 'sr_asked_' + slug;
+  let myAsks = [];
   const votedKey = 'sr_voted_' + slug;
   const voted = new Set(JSON.parse(localStorage.getItem(votedKey) || '[]'));
   const markVoted = (k) => { voted.add(k); localStorage.setItem(votedKey, JSON.stringify([...voted])); };
@@ -114,7 +118,15 @@ import { createLive } from '/lib/live.js';
     toast(`Hi ${guestName}! Search for a song 🎶`);
   });
   $('changeName').onclick = askName;
-  const isBlocked = (k) => dnp.has(k) || blocked.has(k);
+  const isBlocked = (k) => dnp.has(k) || blocked.has(k) || (!!event && event.clean && explicit.has(k));
+  async function loadExplicit() {
+    if (explicitLoaded) return; explicitLoaded = true;
+    try { const j = await (await fetch('/api/explicit')).json(); explicit = new Set(j.keys || []); updateHint(); renderResults(); } catch { explicitLoaded = false; }
+  }
+  async function loadAsks() {
+    if (!localStorage.getItem(askedKey)) return;
+    try { const j = await (await fetch(`/api/e/${slug}/asks?device=${device}`)).json(); myAsks = j.asks || []; } catch {}
+  }
   async function loadBlocked(rev) {
     if (rev === blockedRev) return;
     try {
@@ -142,7 +154,7 @@ import { createLive } from '/lib/live.js';
   }
   function updateHint() {
     if (!songs.length) return;
-    const n = Math.max(0, songs.length - dnp.size - blocked.size); // (no per-song key work: keys are computed lazily)
+    const n = Math.max(0, songs.length - dnp.size - blocked.size - (event && event.clean ? explicit.size : 0)); // (no per-song key work: keys are computed lazily)
     $('hint').textContent = `${n.toLocaleString()} songs available`;
   }
 
@@ -178,11 +190,12 @@ import { createLive } from '/lib/live.js';
     const res = search(q);
     lastRes = res;
     $('resultCount').textContent = res.length >= 40 ? '40+' : String(res.length);
+    const paused = !canRequest();
+    const askRow = `<li class="item askrow"><div class="meta"><div class="t">Can't find your song?</div><div class="a">Ask the DJ anyway. They'll see it and try to track it down.</div></div><button class="btn ghost" data-ask="1" ${paused ? 'disabled' : ''}>🙋 Ask the DJ</button></li>`;
     if (!res.length) {
-      $('results').innerHTML = `<li class="empty">No match for “${esc(q)}”. The DJ can only play what's in the library — try another spelling or artist.</li>`;
+      $('results').innerHTML = `<li class="empty">No match for “${esc(q)}” in the DJ's library. Try another spelling or artist, or ask the DJ for it.</li>${askRow}`;
       return;
     }
-    const paused = !canRequest();
     $('results').innerHTML = res.map((s) => {
       const r = reqByKey.get(s.key);
       const st = statusOf(s.key);
@@ -194,7 +207,7 @@ import { createLive } from '/lib/live.js';
       else if (r) btn = `<button class="btn" data-key="${esc(s.key)}" data-sheet="1" ${paused ? 'disabled' : ''}>Upvote ▲ ${r.votes}</button>`;
       else btn = `<button class="btn" data-key="${esc(s.key)}" data-sheet="1" ${paused ? 'disabled' : ''}>Request</button>`;
       return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>${btn}</li>`;
-    }).join('');
+    }).join('') + askRow;
   }
 
   function renderRequests() {
@@ -223,16 +236,20 @@ import { createLive } from '/lib/live.js';
       const rank = st === 'queue' ? requests.findIndex((r) => r.key === k) + 1 : 0;
       items.push({ k, st, order, rank, title: src.title, artist: src.artist });
     }
+    const ASKED = { new: 'Asked the DJ 🙋', ok: "DJ's on it 👍", played: 'Played ✓', no: 'Not tonight' };
+    for (const a of myAsks) items.push({ k: a.key, st: a.status === 'played' ? 'played' : a.status === 'no' ? 'skipped' : 'asked', ask: ASKED[a.status] || ASKED.new,
+      order: { ok: 1.5, new: 1.6, played: 2, no: 3 }[a.status] ?? 1.6, rank: 0, title: a.title, artist: a.artist });
     items.sort((a, b) => a.order - b.order || a.rank - b.rank);
     $('mineSec').hidden = !items.length;
     $('mineCount').textContent = String(items.length);
     $('mineHint').hidden = !items.some((x) => x.st === 'queue');
     $('mine').innerHTML = items.map((x) => `<li class="item" data-status="${x.st}"><div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div>
-      <span class="badge ${x.st}">${x.st === 'queue' ? `Queued · #${x.rank}` : BADGE[x.st]}</span></li>`).join('');
+      <span class="badge ${x.st}">${x.ask || (x.st === 'queue' ? `Queued · #${x.rank}` : BADGE[x.st])}</span></li>`).join('');
     // One of this guest's songs started playing: full-screen alert + fanfare + buzz (once per song). A song
     // that went from queued to played while the page was closed or asleep gets a gentler "you missed it".
     let missed = null;
     for (const x of items) {
+      if (x.ask) continue; // asked-for songs have no "now playing" moment
       if (x.st === 'playing' && seen[x.k] !== 'playing') showPlaying(x);
       else if (x.st === 'played' && seen[x.k] === 'queue' && x.k !== alertKey) missed = x;
       seen[x.k] = x.st;
@@ -299,6 +316,8 @@ import { createLive } from '/lib/live.js';
       applyEvent(data.event);
       dnp = new Set(data.dnp);
       if (data.event.rules_rev) loadBlocked(data.event.rules_rev); else if (blocked.size) { blocked = new Set(); blockedRev = 0; }
+      if (data.event.clean) loadExplicit();
+      await loadAsks();
       requests = data.requests;
       reqByKey = new Map(requests.map((x) => [x.key, x]));
       updateHint();
@@ -359,6 +378,39 @@ import { createLive } from '/lib/live.js';
     if (!b || b.disabled) return;
     if (b.dataset.sheet) openRequestSheet(b.dataset.key);
     else vote(b.dataset.key, '', b);
+  });
+  // ---------- ask for a song that isn't in the library ----------
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-ask]');
+    if (!b || b.disabled) return;
+    const q = $('q').value.trim();
+    // "title by artist" / "artist - title" are common; leave splitting to the guest, prefill the title.
+    $('askTitle').value = q.slice(0, 120); $('askArtist').value = ''; $('askNote').value = ''; $('askErr').textContent = '';
+    open('askSheet');
+    setTimeout(() => $('askArtist').focus({ preventScroll: true }), 250);
+  });
+  $('askCancel').onclick = () => close('askSheet');
+  $('askSheet').addEventListener('click', (e) => { if (e.target.id === 'askSheet') close('askSheet'); });
+  $('askForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = $('askTitle').value.trim();
+    if (title.length < 2) { $('askErr').textContent = 'Type the song title'; $('askTitle').focus(); return; }
+    $('askSend').disabled = true;
+    try {
+      const r = await fetch(`/api/e/${slug}/ask`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title, artist: $('askArtist').value.trim(), note: $('askNote').value.trim(), device, name: guestName }) });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok || data.duplicate) {
+        close('askSheet'); localStorage.setItem(askedKey, '1');
+        toast(data.duplicate ? data.error : `🙋 Sent “${title}” to the DJ`);
+        await loadAsks(); renderMine();
+      } else if (data.inLibrary && data.song) {
+        close('askSheet'); toast(data.error);
+        $('q').value = data.song.title; renderResults(); openRequestSheet(data.song.key);
+      } else if (data.needName) { close('askSheet'); toast(data.error, true); askName(); }
+      else $('askErr').textContent = data.error || 'Something went wrong';
+    } catch { $('askErr').textContent = 'Network hiccup — try again'; }
+    $('askSend').disabled = false;
   });
   $('sheetCancel').onclick = () => close('reqSheet');
   $('reqSheet').addEventListener('click', (e) => { if (e.target.id === 'reqSheet') close('reqSheet'); });

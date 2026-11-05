@@ -1,6 +1,6 @@
 // Song Requests — Cloudflare Worker (D1 + inlined static assets), multi-event.
 import { ASSETS } from './assets.gen.js';
-import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, NAME_MAX, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS } from '../public/lib/songs.js';
+import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, NAME_MAX, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS, explicitOnly, isExplicitVersion, pathOf, secondsOf, PLAN_LIMITS } from '../public/lib/songs.js';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
@@ -9,6 +9,7 @@ const LIB_TABLE_RE = /^songs_[0-9]{10,16}$/;
 const PLAN_RE = /^[a-f0-9]{32}$/;
 const ITEM_RE = /^f?[0-9a-z]{1,13}$/;
 const LOCAL_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/; // a moment's time on the couple's timeline, 24 h "18:30"
 const PLAN_MAX_ITEMS = 150;
 const MUST_LIMIT_DEFAULT = 25;
 const HASHTAG_RE = /^#[\p{L}\p{N}_]{1,40}$/u;
@@ -68,7 +69,7 @@ const libGrouped = (meta) => meta.library_schema === '2';
 const LIB_CREATE = (t) => `CREATE TABLE ${t} (gkey TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', base TEXT NOT NULL DEFAULT '', info TEXT NOT NULL DEFAULT '', PRIMARY KEY (gkey, key)) WITHOUT ROWID`;
 // Row for a schema-2 table. "base" = title without version tags, stored so reads need no regex work.
 const libRow = (title, artist, info = '') => { const base = baseTitle(title); return [groupKey(title, artist, base), songKey(title, artist), title, artist, base, info]; };
-const cleanInfo = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, '').slice(0, 80) : '');
+const cleanInfo = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, '').slice(0, 520) : ''); // 5 short facts + an optional file location
 
 // ---------- dates / events ----------
 function todayISO(offsetDays = 0) {
@@ -114,16 +115,27 @@ const publicEvent = (e) => {
     display_name: e.display_name || '', welcome: e.welcome || '', hashtag: e.hashtag || '',
     // 'off' = the couple (or DJ) turned guest requests off. Names, notes and rules never go out here.
     requests_off: e.guest_requests === 'off', rules_rev: Number(e.rules_rev || 0),
+    clean: !!e.clean_only, // guests' search hides songs the library only has in explicit versions (/api/explicit)
   };
 };
 const guestMode = (e) => (GUEST_REQUESTS[e.guest_requests] ? e.guest_requests : 'free');
 const mustLimit = (e) => (e.must_limit === null || e.must_limit === undefined ? MUST_LIMIT_DEFAULT : Number(e.must_limit));
 const djEvent = (e) => ({ ...publicEvent(e), open_local: e.open_local || '', close_local: e.close_local || '', plan_token: e.plan_token || '', must_limit: mustLimit(e),
-  guest_requests: guestMode(e), guest_requests_by: e.guest_requests_by || '' });
+  guest_requests: guestMode(e), guest_requests_by: e.guest_requests_by || '', plan_lock: e.plan_lock || '', plan_locked: planLocked(e),
+  plan_edited_at: Number(e.plan_edited_at || 0), plan_seen_at: Number(e.plan_seen_at || 0), clean_only: !!e.clean_only });
+// The couple's page turns read-only the day after the planning deadline (Central time).
+const planLocked = (e) => !!e.plan_lock && todayISO() > e.plan_lock;
 // Guest-facing touches + couple limit. Text is stored as typed (control chars removed) and always
 // rendered with textContent, never as HTML.
 function parseExtras(b, cur) {
-  const out = { display_name: cur.display_name || '', welcome: cur.welcome || '', hashtag: cur.hashtag || '', must_limit: mustLimit(cur), guest_requests: guestMode(cur) };
+  const out = { display_name: cur.display_name || '', welcome: cur.welcome || '', hashtag: cur.hashtag || '', must_limit: mustLimit(cur), guest_requests: guestMode(cur),
+    plan_lock: cur.plan_lock || '', clean_only: cur.clean_only ? 1 : 0 };
+  if (b.plan_lock !== undefined) {
+    const v = String(b.plan_lock || '');
+    if (v && !validDate(v)) return { error: 'Planning deadline must be a date' };
+    out.plan_lock = v;
+  }
+  if (b.clean !== undefined) out.clean_only = b.clean ? 1 : 0;
   if (b.display_name !== undefined) out.display_name = clean(b.display_name).slice(0, 80);
   if (b.welcome !== undefined) {
     out.welcome = clean(b.welcome);
@@ -163,6 +175,8 @@ function slugify(s) {
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'event';
   return slug.length < 2 ? `${slug}-event` : slug; // SLUG_RE needs 2+ characters (an event named "J")
 }
+// "2026-12-01" -> "Tue, Dec 1"
+const fmtDay = (d) => (validDate(d) ? new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(d + 'T12:00:00Z')) : d);
 function validDate(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z')); }
 function validColor(s) { return s === '' || /^#[0-9a-fA-F]{6}$/.test(s); }
 
@@ -450,6 +464,7 @@ async function vote(request, env, ctx, slug) {
   ])]);
   if (!song) return json({ error: 'Song not found in the library' }, 404);
   if (dnpR.results.length || ruleFor(rulesR.results, song.vs)) return json({ error: "Sorry, the DJ isn't taking requests for that one tonight." }, 403);
+  if (ev.clean_only && explicitOnly(song.vs) && !reqR.results.length) return json({ error: "Tonight's a clean night, and the DJ only has an explicit version of that one. Try another song!", clean: true }, 403);
   if (mineR.results.length) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
   const req = reqR.results[0];
   if (req && req.status !== 'queue') {
@@ -493,6 +508,121 @@ async function vote(request, env, ctx, slug) {
   return json({ ok: true, created: res[1].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist }, noted: !!note });
 }
 
+// ---------- guests: ask for a song that isn't in the library ----------
+// The guest types a title (and artist). It goes to the DJ only, as "asked for, not in library"; the DJ answers
+// 👍 Will play / ✓ Played / ✕ Pass, and the guest's "Your requests" shows that answer. One row per phone.
+const ASK_DEVICE_MAX = 3;            // per phone per 10 minutes
+const ASK_IP_MAX = 40;               // per address per event per 10 minutes (busy venue WiFi)
+const ASK_EVENT_MAX = 300;           // different songs asked for per event
+const ASK_WINDOW_MS = 10 * 60_000;
+const ASK_STATUS = { new: 'new', ok: 'ok', played: 'played', no: 'no' };
+async function guestAsk(request, env, ctx, slug) {
+  const b = await readJSON(request);
+  if (!b) return json({ error: 'Bad JSON' }, 400);
+  const device = String(b.device || '');
+  if (!DEVICE_RE.test(device)) return json({ error: 'Bad device id' }, 400);
+  const who = checkGuestName(b.name);
+  if (who.error) return json({ error: who.error, needName: true }, 400);
+  const title = cleanNote(b.title || '').trim().slice(0, 120), artist = cleanNote(b.artist || '').trim().slice(0, 120), note = cleanNote(b.note || '');
+  if (title.length < 2) return json({ error: 'Type the song title' }, 400);
+  const db = env.DB;
+  const ev = await db.prepare('SELECT * FROM events WHERE slug = ?').bind(slug).first();
+  if (!ev) return json({ error: 'Event not found' }, 404);
+  if (ev.status !== 'active') return json({ error: 'Requests for this event are closed.' }, 410);
+  if (ev.guest_requests === 'off') return json({ error: 'Song requests are turned off for this event. Enjoy the music!', off: true }, 403);
+  const win = windowState(ev);
+  if (win !== 'open') return json({ error: win === 'paused' ? 'Requests are paused right now.' : win === 'before' ? `Requests open at ${windowLabel(localToUtc(ev.open_local), ev.event_date)}.` : 'Requests are closed. Thanks for dancing!', window: win }, 423);
+  const meta = await getMeta(db);
+  const gkey = groupKey(title, artist);
+  // Typed something the library has after all: send the guest to the normal request instead.
+  const lib = await findSong(db, meta, gkey);
+  if (lib) return json({ error: `Good news: “${lib.title}” is in the library!`, inLibrary: true, song: { key: lib.key, title: lib.title, artist: lib.artist } }, 409);
+  const key = 'f' + gkey;
+  const now = Date.now(), ip = request.headers.get('cf-connecting-ip') || '';
+  const [rules, mine, rateD, rateI, distinct, cur] = await db.batch([
+    db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
+    db.prepare('SELECT 1 FROM song_asks WHERE event_id = ? AND ask_key = ? AND device = ?').bind(ev.id, key, device),
+    db.prepare('SELECT COUNT(*) AS n FROM song_asks WHERE device = ? AND created_at > ?').bind(device, now - ASK_WINDOW_MS),
+    db.prepare('SELECT COUNT(*) AS n FROM song_asks WHERE event_id = ? AND ip = ? AND created_at > ?').bind(ev.id, ip, now - ASK_WINDOW_MS),
+    db.prepare('SELECT COUNT(DISTINCT ask_key) AS n FROM song_asks WHERE event_id = ?').bind(ev.id),
+    db.prepare('SELECT status FROM song_asks WHERE event_id = ? AND ask_key = ? LIMIT 1').bind(ev.id, key),
+  ]);
+  if (ruleFor(rules.results, [{ title, artist }])) return json({ error: "Sorry, the DJ isn't taking requests for that one tonight." }, 403);
+  if (mine.results.length) return json({ ok: false, duplicate: true, error: 'You already asked for this one. The DJ has it!' }, 409);
+  if (rateD.results[0].n >= ASK_DEVICE_MAX) return json({ error: 'Whoa, slow down! Try again in a few minutes.', limit: 'device' }, 429, { 'retry-after': '600' });
+  if (ip && rateI.results[0].n >= ASK_IP_MAX) return json({ error: 'Lots of requests right now, try again in a minute.', limit: 'ip' }, 429, { 'retry-after': '60' });
+  const status = cur.results[0] ? cur.results[0].status : 'new';
+  if (!cur.results[0] && distinct.results[0].n >= ASK_EVENT_MAX) return json({ error: 'The DJ has lots of songs to look for already. Try one from the library!' }, 429);
+  await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO song_asks (event_id, ask_key, device, title, artist, note, name, ip, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(ev.id, key, device, title, artist, note, who.name, ip, status, now, now),
+    bumpRev(db, ev.id),
+  ]);
+  await purgeEvent(request.url, slug);
+  notifyLive(env, ctx, ev.id);
+  return json({ ok: true, ask: { key, title, artist, status } });
+}
+// This phone's asks with the DJ's answers (no names: the device id is the phone's own). Not cached.
+async function guestAsks(request, env, slug) {
+  const device = new URL(request.url).searchParams.get('device') || '';
+  if (!DEVICE_RE.test(device)) return json({ error: 'Bad device id' }, 400);
+  const ev = await env.DB.prepare('SELECT id FROM events WHERE slug = ?').bind(slug).first();
+  if (!ev) return json({ error: 'Event not found' }, 404);
+  const { results } = await env.DB.prepare('SELECT ask_key AS key, title, artist, status, created_at, updated_at FROM song_asks WHERE event_id = ? AND device = ? ORDER BY created_at DESC LIMIT 20').bind(ev.id, device).all();
+  return json({ asks: results });
+}
+// DJ view: asks grouped by song, with who asked and their notes.
+async function djAsks(env, ev) {
+  const { results } = await env.DB.prepare('SELECT ask_key, title, artist, note, name, status, created_at, updated_at FROM song_asks WHERE event_id = ? ORDER BY created_at ASC').bind(ev.id).all();
+  const m = new Map();
+  for (const r of results) {
+    if (!m.has(r.ask_key)) m.set(r.ask_key, { key: r.ask_key, title: r.title, artist: r.artist, status: r.status, created_at: r.created_at, updated_at: r.updated_at, names: [], notes: [] });
+    const g = m.get(r.ask_key);
+    g.names.push(r.name || ''); g.updated_at = Math.max(g.updated_at, r.updated_at);
+    if (r.note) g.notes.push({ note: r.note, name: r.name || '', at: r.created_at });
+  }
+  return [...m.values()].map((g) => ({ ...g, count: g.names.length, by: g.names[0] || '', voters: g.names.slice(1) }));
+}
+async function djAskAction(request, env, ev) {
+  const b = await readJSON(request);
+  const key = b && String(b.key || '');
+  if (!/^f[0-9a-z]{1,13}$/.test(key)) return json({ error: 'Bad song' }, 400);
+  const db = env.DB;
+  if (b.action === 'remove') {
+    const r = await db.batch([db.prepare('DELETE FROM song_asks WHERE event_id = ? AND ask_key = ?').bind(ev.id, key), bumpRev(db, ev.id)]);
+    if (!r[0].meta.changes) return json({ error: 'No such request' }, 404);
+    return json({ ok: true });
+  }
+  const status = ASK_STATUS[b.action];
+  if (!status) return json({ error: 'Bad action' }, 400);
+  const r = await db.batch([db.prepare('UPDATE song_asks SET status = ?, updated_at = ? WHERE event_id = ? AND ask_key = ?').bind(status, Date.now(), ev.id, key), bumpRev(db, ev.id)]);
+  if (!r[0].meta.changes) return json({ error: 'No such request' }, 404);
+  return json({ ok: true, key, status });
+}
+
+// ---------- clean-only nights ----------
+// Group keys of songs the library only has in explicit versions (every version tagged Dirty / Explicit),
+// edge-cached per library version. Guests hide these when the event is clean only; the vote API refuses them.
+async function explicitKeys(request, env, ctx) {
+  const meta = await getMeta(env.DB);
+  const t = libTable(meta);
+  const version = meta.library_version || '0';
+  const cacheKey = new Request(new URL(`/__explicit/${version}`, request.url).toString());
+  const hit = await caches.default.match(cacheKey);
+  if (hit) { const out = new Response(hit.body, hit); out.headers.set('cache-control', 'no-cache'); return out; }
+  let keys = [];
+  if (t && libGrouped(meta)) {
+    const like = ['dirty', 'explicit', 'uncensored', 'nsfw'].map(() => 'title LIKE ?').join(' OR ');
+    const { results } = await env.DB.prepare(`SELECT gkey, title FROM ${t} WHERE gkey IN (SELECT gkey FROM ${t} WHERE ${like})`).bind('%dirty%', '%explicit%', '%uncensored%', '%nsfw%').all();
+    const g = new Map();
+    for (const r of results) { if (!g.has(r.gkey)) g.set(r.gkey, []); g.get(r.gkey).push(r); }
+    keys = [...g].filter(([, vs]) => explicitOnly(vs)).map(([k]) => k);
+  }
+  const res = new Response(JSON.stringify({ version, keys }), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=86400' } });
+  ctx.waitUntil(caches.default.put(cacheKey, res.clone()));
+  const out = new Response(res.body, res); out.headers.set('cache-control', 'no-cache'); return out;
+}
+
 // ---------- DJ: events ----------
 async function djEvents(env) {
   const db = env.DB;
@@ -532,9 +662,9 @@ async function createEvent(request, env) {
   if (!SLUG_RE.test(slug)) return json({ error: 'Link name: lowercase letters, numbers and dashes only' }, 400);
   slug = await uniqueSlug(env.DB, slug);
   const now = Date.now();
-  const r = await env.DB.prepare(`INSERT INTO events (slug, name, event_date, theme_color, status, paused, created_at, updated_at, open_local, close_local, plan_token, display_name, welcome, hashtag, must_limit, guest_requests, guest_requests_by)
-                                  VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
-    .bind(slug, name, date, color, now, now, w.open, w.close, newToken(), x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests, b.guest_requests ? 'dj' : '').first();
+  const r = await env.DB.prepare(`INSERT INTO events (slug, name, event_date, theme_color, status, paused, created_at, updated_at, open_local, close_local, plan_token, display_name, welcome, hashtag, must_limit, guest_requests, guest_requests_by, plan_lock, clean_only)
+                                  VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+    .bind(slug, name, date, color, now, now, w.open, w.close, newToken(), x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests, b.guest_requests ? 'dj' : '', x.plan_lock, x.clean_only).first();
   return json({ ok: true, event: djEvent(r) });
 }
 
@@ -558,11 +688,11 @@ async function updateEvent(request, env, ev) {
     next.slug = s;
   }
   const r = await env.DB.prepare(`UPDATE events SET name = ?, event_date = ?, theme_color = ?, status = ?, paused = ?, slug = ?, open_local = ?, close_local = ?,
-                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, updated_at = ?, rev = rev + 1
+                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, plan_lock = ?, clean_only = ?, updated_at = ?, rev = rev + 1
                                   WHERE id = ? RETURNING *`)
     .bind(next.name, next.event_date, next.theme_color, next.status, next.paused, next.slug, w.open, w.close,
       x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests,
-      x.guest_requests !== guestMode(ev) ? 'dj' : ev.guest_requests_by || '', Date.now(), ev.id).first();
+      x.guest_requests !== guestMode(ev) ? 'dj' : ev.guest_requests_by || '', x.plan_lock, x.clean_only, Date.now(), ev.id).first();
   await purgeEvent(request.url, ev.slug);
   if (next.slug !== ev.slug) await purgeEvent(request.url, next.slug);
   return json({ ok: true, event: djEvent(r) });
@@ -586,8 +716,8 @@ async function djRequests(env, ev) {
     g.names.push(v.name || '');
     if (v.note) g.notes.push({ note: v.note, at: v.created_at, name: v.name || '' });
   }
-  const info = await libInfo(db, reqs.results.map((r) => r.key));
-  return { event: djEvent(ev), rev: Number(ev.rev || 0), requests: reqs.results.map((r) => {
+  const [info, asks] = await Promise.all([libInfo(db, reqs.results.map((r) => r.key)), djAsks(env, ev)]);
+  return { event: djEvent(ev), rev: Number(ev.rev || 0), asks, requests: reqs.results.map((r) => {
     const g = byKey.get(r.key) || { names: [], notes: [] };
     return { ...r, by: g.names[0] || '', voters: g.names.slice(1), notes: g.notes, info: info.get(r.key) || [] };
   }) };
@@ -838,18 +968,30 @@ async function refreshRuleKeys(env, url) {
 }
 
 // ---------- couple planning (per-event private link /p/<token>) ----------
-// plan_notes JSON v2: { v: 2, moments: { <id>: { title, artist, key, in_library, note, choice } }, other }.
+// plan_notes JSON v2: { v: 2, moments: { <id>: { title, artist, key, in_library, note, choice, time, skip } }, other,
+//   order: [moment ids, the couple's timeline order], custom: [{ id: 'c1', label: 'Dinner' }], intros: [{ who, role, say }] }.
+// order / custom / intros / time / skip came later; plans without them read as before.
+const CUSTOM_RE = /^c\d{1,3}$/;
 function readPlan(ev) {
   let n = {};
   try { n = JSON.parse(ev.plan_notes || '{}') || {}; } catch {}
-  const out = { moments: {}, other: '' };
+  const out = { moments: {}, other: '', order: [], custom: [], intros: [] };
   const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
   if (n.v === 2) {
-    for (const [id, m] of Object.entries(n.moments || {})) {
-      if (!MOMENT_IDS.has(id) || !m || typeof m !== 'object') continue;
-      out.moments[id] = { title: str(m.title, 120), artist: str(m.artist, 120), key: str(m.key, 14), in_library: m.in_library ? 1 : 0,
-        note: str(m.note, MOMENT_NOTE_MAX), choice: ['yes', 'no', 'more'].includes(m.choice) ? m.choice : '' };
+    const seenC = new Set();
+    for (const c of Array.isArray(n.custom) ? n.custom : []) {
+      if (!c || !CUSTOM_RE.test(c.id) || seenC.has(c.id) || out.custom.length >= PLAN_LIMITS.custom) continue;
+      seenC.add(c.id); out.custom.push({ id: c.id, label: str(c.label, PLAN_LIMITS.customLabel) || 'Timeline item' });
     }
+    const ids = momentIds(out);
+    for (const [id, m] of Object.entries(n.moments || {})) {
+      if (!ids.has(id) || !m || typeof m !== 'object') continue;
+      out.moments[id] = { title: str(m.title, 120), artist: str(m.artist, 120), key: str(m.key, 14), in_library: m.in_library ? 1 : 0,
+        note: str(m.note, MOMENT_NOTE_MAX), choice: ['yes', 'no', 'more'].includes(m.choice) ? m.choice : '',
+        time: TIME_RE.test(m.time) ? m.time : '', skip: m.skip ? 1 : 0 };
+    }
+    out.order = [...new Set((Array.isArray(n.order) ? n.order : []).filter((id) => ids.has(id)))];
+    out.intros = (Array.isArray(n.intros) ? n.intros : []).slice(0, PLAN_LIMITS.intros).map(cleanIntro).filter((x) => x.who);
     out.other = str(n.other, 1000);
   } else {
     // Round 1-3 free-text boxes -> the matching moment's notes line (parent dances -> father/daughter).
@@ -861,7 +1003,23 @@ function readPlan(ev) {
   }
   return out;
 }
-const momentList = (plan) => MOMENTS.map((m) => ({ id: m.id, label: m.label, ...(plan.moments[m.id] || { title: '', artist: '', key: '', in_library: 0, note: '', choice: '' }) }));
+const planJSON = (plan) => JSON.stringify({ v: 2, moments: plan.moments, other: plan.other, order: plan.order, custom: plan.custom, intros: plan.intros });
+const momentIds = (plan) => new Set([...MOMENT_IDS, ...plan.custom.map((c) => c.id)]);
+// One person (or pair) on the introductions list. Text only, shown escaped.
+const cleanIntro = (x) => ({ who: cleanNote((x && x.who) || '').slice(0, PLAN_LIMITS.introWho), role: cleanNote((x && x.role) || '').slice(0, PLAN_LIMITS.introRole),
+  say: cleanNote((x && x.say) || '').slice(0, PLAN_LIMITS.introSay) });
+// Timeline order: the couple's order first, then every moment not in it (the usual moments in their usual
+// order, then the couple's own items), so a new built-in moment or an old plan still shows everything.
+function timeline(plan) {
+  const all = [...MOMENTS.map((m) => ({ id: m.id, label: m.label, custom: 0 })), ...plan.custom.map((c) => ({ id: c.id, label: c.label, custom: 1 }))];
+  const by = new Map(all.map((m) => [m.id, m]));
+  const seen = new Set(); const out = [];
+  for (const id of plan.order) if (by.has(id) && !seen.has(id)) { seen.add(id); out.push(by.get(id)); }
+  for (const m of all) if (!seen.has(m.id)) out.push(m);
+  return out;
+}
+const EMPTY_MOMENT = { title: '', artist: '', key: '', in_library: 0, note: '', choice: '', time: '', skip: 0 };
+const momentList = (plan) => timeline(plan).map((m) => ({ ...m, ...EMPTY_MOMENT, ...(plan.moments[m.id] || {}) }));
 async function planData(env, ev) {
   const db = env.DB;
   const [must, dnp, rules, played] = await db.batch([
@@ -875,15 +1033,18 @@ async function planData(env, ev) {
   const reqAt = new Map(played.results.map((r) => [r.key, r.at]));
   const items = must.results.map((m) => ({ ...m, played_at: m.played_at || reqAt.get(m.key) || 0 }));
   return { must: items.filter((m) => m.list !== 'nice'), nice: items.filter((m) => m.list === 'nice'), dnp: dnp.results, rules: rules.results, played: played.results,
-    rules_rev: Number(ev.rules_rev || 0), moments: momentList(plan), other: plan.other, guest_requests: guestMode(ev), guest_requests_by: ev.guest_requests_by || '' };
+    rules_rev: Number(ev.rules_rev || 0), moments: momentList(plan), other: plan.other, intros: plan.intros, custom_max: PLAN_LIMITS.custom,
+    guest_requests: guestMode(ev), guest_requests_by: ev.guest_requests_by || '', clean: !!ev.clean_only, plan_lock: ev.plan_lock || '', locked: planLocked(ev) };
 }
-async function planGet(env, ev) {
-  // Couple view: event basics + their lists. No guest requests, guest names or notes, or DJ data.
+// Couple view: event basics + their lists. No guest requests, guest names or notes, or DJ data.
+async function planBody(env, ev) {
   const { played, ...d } = await planData(env, ev);
   const lim = mustLimit(ev);
-  return json({ event: { name: ev.name, display_name: ev.display_name || '', date: ev.event_date, color: ev.theme_color, status: ev.status }, ...d, night: nightList(ev, played, d),
-    limits: { items: PLAN_MAX_ITEMS, must: lim, must_used: d.must.length } },
-    200, { 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
+  return { event: { name: ev.name, display_name: ev.display_name || '', date: ev.event_date, color: ev.theme_color, status: ev.status }, ...d, night: nightList(ev, played, d),
+    limits: { items: PLAN_MAX_ITEMS, must: lim, must_used: d.must.length, custom: PLAN_LIMITS.custom, intros: PLAN_LIMITS.intros } };
+}
+async function planGet(env, ev) {
+  return json(await planBody(env, ev), 200, { 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
 }
 // From the event day on, the couple sees what was played (a keepsake): songs that went through the queue plus
 // list songs the DJ ticked, in play order. Titles only: no votes, guest names or notes. null before the day.
@@ -979,7 +1140,7 @@ async function planDnp(request, env, ev) {
 }
 async function savePlan(env, ev, plan) {
   const r = await env.DB.prepare('UPDATE events SET plan_notes = ?, updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING *')
-    .bind(JSON.stringify({ v: 2, moments: plan.moments, other: plan.other }), Date.now(), ev.id).first();
+    .bind(planJSON(plan), Date.now(), ev.id).first();
   return planGet(env, r);
 }
 // "Anything else" box (the old six boxes are now moments).
@@ -990,12 +1151,12 @@ async function planNotes(request, env, ev) {
   if (typeof b.notes.other === 'string') plan.other = clean(b.notes.other).replace(/[<>]/g, '').slice(0, 1000);
   return savePlan(env, ev, plan);
 }
-// One special moment: { id, song?: {key} | {title, artist} | null, note?, choice? }
+// One special moment: { id, song?: {key} | {title, artist} | null, note?, choice?, time? ("18:30" | ""), skip? }
 async function planMoment(request, env, ev) {
   const b = await readJSON(request);
-  if (!b || !MOMENT_IDS.has(String(b.id))) return json({ error: 'Bad moment' }, 400);
   const plan = readPlan(ev);
-  const m = plan.moments[b.id] || { title: '', artist: '', key: '', in_library: 0, note: '', choice: '' };
+  if (!b || !momentIds(plan).has(String(b.id))) return json({ error: 'Bad moment' }, 400);
+  const m = { ...EMPTY_MOMENT, ...(plan.moments[b.id] || {}) };
   if (b.song === null) Object.assign(m, { title: '', artist: '', key: '', in_library: 0 });
   else if (b.song && typeof b.song === 'object') {
     const r = await resolveItem(env.DB, b.song);
@@ -1007,16 +1168,172 @@ async function planMoment(request, env, ev) {
     if (!['', 'yes', 'no', 'more'].includes(b.choice) || b.id !== 'grand_march') return json({ error: 'Bad choice' }, 400);
     m.choice = b.choice;
   }
-  if (!m.title && !m.note && !m.choice) delete plan.moments[b.id]; else plan.moments[b.id] = m;
+  if (b.time !== undefined) {
+    const t = String(b.time || '');
+    if (t && !TIME_RE.test(t)) return json({ error: 'Time must look like 18:30' }, 400);
+    m.time = t;
+  }
+  if (b.skip !== undefined) m.skip = b.skip ? 1 : 0;
+  if (!m.title && !m.note && !m.choice && !m.time && !m.skip) delete plan.moments[b.id]; else plan.moments[b.id] = m;
   return savePlan(env, ev, plan);
 }
+// The timeline itself: { order: [ids] } | { add: 'Dinner', after?: id } | { remove: 'c1' } | { rename: 'c1', label }.
+async function planTimeline(request, env, ev) {
+  const b = await readJSON(request);
+  if (!b) return json({ error: 'Bad JSON' }, 400);
+  const plan = readPlan(ev);
+  const ids = momentIds(plan);
+  const label = (v) => clean(v || '').replace(/[<>]/g, '').slice(0, PLAN_LIMITS.customLabel);
+  if (Array.isArray(b.order)) {
+    plan.order = [...new Set(b.order.map(String).filter((id) => ids.has(id)))];
+  } else if (b.add !== undefined) {
+    const l = label(b.add);
+    if (!l) return json({ error: 'Name the timeline item, e.g. Dinner or Toasts' }, 400);
+    if (plan.custom.length >= PLAN_LIMITS.custom) return json({ error: `Up to ${PLAN_LIMITS.custom} of your own timeline items` }, 400);
+    let n = 1; while (ids.has('c' + n)) n++;
+    const id = 'c' + n;
+    const order = timeline(plan).map((m) => m.id);
+    const at = b.after ? order.indexOf(String(b.after)) : -1;
+    order.splice(at >= 0 ? at + 1 : order.length, 0, id);
+    plan.custom.push({ id, label: l }); plan.order = order;
+  } else if (b.remove !== undefined) {
+    const id = String(b.remove);
+    if (!plan.custom.some((c) => c.id === id)) return json({ error: 'Only your own timeline items can be removed. Tick "Not doing this" instead.' }, 400);
+    plan.custom = plan.custom.filter((c) => c.id !== id); delete plan.moments[id]; plan.order = plan.order.filter((x) => x !== id);
+  } else if (b.rename !== undefined) {
+    const c = plan.custom.find((x) => x.id === String(b.rename)), l = label(b.label);
+    if (!c) return json({ error: 'Only your own timeline items can be renamed' }, 400);
+    if (!l) return json({ error: 'Name the timeline item' }, 400);
+    c.label = l;
+  } else return json({ error: 'Bad timeline change' }, 400);
+  return savePlan(env, ev, plan);
+}
+// Introductions, in the order the DJ announces them: { intros: [{ who, role, say }] } replaces the list.
+async function planIntros(request, env, ev) {
+  const b = await readJSON(request);
+  if (!b || !Array.isArray(b.intros)) return json({ error: 'Bad introductions' }, 400);
+  if (b.intros.length > PLAN_LIMITS.intros) return json({ error: `Up to ${PLAN_LIMITS.intros} introductions` }, 400);
+  const plan = readPlan(ev);
+  plan.intros = b.intros.map(cleanIntro).filter((x) => x.who);
+  return savePlan(env, ev, plan);
+}
+// { guest_requests?: free | discretion | off, clean?: boolean }
 async function planSettings(request, env, ev) {
   const b = await readJSON(request);
-  if (!b || !GUEST_REQUESTS[b.guest_requests]) return json({ error: 'Pick one of the options' }, 400);
-  const r = await env.DB.prepare(`UPDATE events SET guest_requests = ?, guest_requests_by = 'couple', updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING *`).bind(b.guest_requests, Date.now(), ev.id).first();
+  if (!b || (b.guest_requests === undefined && b.clean === undefined)) return json({ error: 'Pick one of the options' }, 400);
+  if (b.guest_requests !== undefined && !GUEST_REQUESTS[b.guest_requests]) return json({ error: 'Pick one of the options' }, 400);
+  const gr = b.guest_requests !== undefined ? b.guest_requests : guestMode(ev);
+  const by = b.guest_requests !== undefined ? 'couple' : ev.guest_requests_by || '';
+  const cleanOnly = b.clean !== undefined ? (b.clean ? 1 : 0) : ev.clean_only ? 1 : 0;
+  const r = await env.DB.prepare(`UPDATE events SET guest_requests = ?, guest_requests_by = ?, clean_only = ?, updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING *`)
+    .bind(gr, by, cleanOnly, Date.now(), ev.id).first();
   await purgeEvent(request.url, ev.slug);
   return planGet(env, r);
 }
+// ---------- what the couple changed (booth feed + the DJ's daily email) ----------
+// Every successful couple write is diffed against the plan just before it, one plain line per change.
+const songText = (x) => `${x.title}${x.artist ? ` — ${x.artist}` : ''}`;
+const clock = (t) => { if (!TIME_RE.test(t || '')) return ''; const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+const short = (t, n = 100) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+function diffPlan(a, b) {
+  const out = [];
+  const LIST = { must: '⭐ Must Play', nice: '🙂 Nice to Play' };
+  const items = (d) => new Map([...d.must.map((m) => [m.key, { ...m, list: 'must' }]), ...d.nice.map((m) => [m.key, { ...m, list: 'nice' }])]);
+  const A = items(a), B = items(b);
+  for (const [k, m] of B) {
+    const o = A.get(k);
+    if (!o) out.push(`Added to ${LIST[m.list]}: ${songText(m)}${m.note ? ` (📝 ${m.note})` : ''}`);
+    else if (o.list !== m.list) out.push(`Moved to ${LIST[m.list]}: ${songText(m)}`);
+    else if (o.note !== m.note) out.push(`Note on ${songText(m)}: ${m.note || '(removed)'}`);
+  }
+  for (const [k, m] of A) if (!B.has(k)) out.push(`Removed from ${LIST[m.list]}: ${songText(m)}`);
+  const dk = (d) => new Map(d.dnp.map((x) => [x.key, x]));
+  const DA = dk(a), DB = dk(b);
+  for (const [k, x] of DB) if (!DA.has(k)) out.push(`🚫 Do Not Play: ${songText(x)}`);
+  for (const [k, x] of DA) if (!DB.has(k)) out.push(`Removed from Do Not Play: ${songText(x)}`);
+  const rk = (d) => new Map(d.rules.map((r) => [r.kind + ':' + r.value, r]));
+  const RA = rk(a), RB = rk(b);
+  for (const [k, r] of RB) if (!RA.has(k)) out.push(`🚫 Blocked ${ruleLabel(r)}`);
+  for (const [k, r] of RA) if (!RB.has(k)) out.push(`Unblocked ${ruleLabel(r)}`);
+  const MA = new Map(a.moments.map((m) => [m.id, m]));
+  for (const m of b.moments) {
+    const o = MA.get(m.id) || { ...EMPTY_MOMENT };
+    const name = `💃 ${m.label}`;
+    if (!MA.has(m.id) && m.custom) out.push(`Added to the timeline: ${m.label}`);
+    if (o.title !== m.title || o.artist !== m.artist) out.push(m.title ? `${name}: ${songText(m)}` : `${name}: song cleared`);
+    if (o.choice !== m.choice) out.push(`${name}: ${({ yes: 'Yes', no: 'No', more: 'Tell me more' })[m.choice] || 'answer cleared'}`);
+    if (o.time !== m.time) out.push(`${name}: ${m.time ? `at ${clock(m.time)}` : 'time cleared'}`);
+    if (o.skip !== m.skip) out.push(`${name}: ${m.skip ? 'not doing this' : 'back on the timeline'}`);
+    if (o.note !== m.note) out.push(`${name} note: ${m.note ? short(m.note) : '(removed)'}`);
+    if (MA.has(m.id) && o.label !== m.label) out.push(`Renamed “${o.label}” to “${m.label}”`);
+  }
+  const ids = new Set(b.moments.map((m) => m.id));
+  for (const m of a.moments) if (!ids.has(m.id)) out.push(`Removed from the timeline: ${m.label}`);
+  const order = (d) => d.moments.filter((m) => ids.has(m.id) && MA.has(m.id)).map((m) => m.id).join(',');
+  if (order(a) !== order(b)) out.push('💃 Changed the order of the timeline');
+  const intro = (x) => `${x.who}${x.role ? ` (${x.role})` : ''}${x.say ? ` — say “${x.say}”` : ''}`;
+  const IA = (a.intros || []).map(intro), IB = (b.intros || []).map(intro);
+  if (IA.join('\n') !== IB.join('\n')) {
+    const added = IB.filter((x) => !IA.includes(x)), gone = IA.filter((x) => !IB.includes(x));
+    for (const x of added.slice(0, 5)) out.push(`📣 Introduction: ${x}`);
+    for (const x of gone.slice(0, 5)) out.push(`📣 Removed introduction: ${x}`);
+    if (!added.length && !gone.length) out.push('📣 Changed the order of the introductions');
+  }
+  if ((a.other || '') !== (b.other || '')) out.push(`📝 Anything else: ${b.other ? short(b.other, 160) : '(cleared)'}`);
+  if (a.guest_requests !== b.guest_requests) out.push(`🎤 Guest requests: ${GUEST_REQUESTS[b.guest_requests] || b.guest_requests}`);
+  if (!!a.clean !== !!b.clean) out.push(`🧼 Clean only: ${b.clean ? 'on' : 'off'}`);
+  return out;
+}
+const PLAN_LOG_MAX = 25; // lines per couple write (a big paste can't flood the feed)
+async function logPlanChanges(env, ev, before, after) {
+  const lines = diffPlan(before, after);
+  if (!lines.length) return 0;
+  const now = Date.now();
+  const kept = lines.length > PLAN_LOG_MAX ? [...lines.slice(0, PLAN_LOG_MAX - 1), `…and ${lines.length - PLAN_LOG_MAX + 1} more changes`] : lines;
+  await env.DB.batch([
+    ...kept.map((line, i) => env.DB.prepare('INSERT INTO plan_changes (event_id, at, line) VALUES (?, ?, ?)').bind(ev.id, now + i, line.slice(0, 300))),
+    env.DB.prepare('UPDATE events SET plan_edited_at = ? WHERE id = ?').bind(now, ev.id),
+  ]);
+  return kept.length;
+}
+async function planChanges(env, ev, limit = 60) {
+  return (await env.DB.prepare('SELECT at, line FROM plan_changes WHERE event_id = ? ORDER BY at DESC LIMIT ?').bind(ev.id, limit).all()).results;
+}
+
+// ---------- song ideas for the couple: what's been played at the DJ's other events ----------
+// Only songs played (or picked for a moment) at 2+ other events, so no single couple's choices show up.
+const IDEA_MIN_EVENTS = 2;
+const IDEA_MOMENTS = ['processional', 'honored_entrance', 'recessional', 'party_entrance', 'couple_entrance', 'first_dance', 'father_daughter', 'mother_son', 'anniversary', 'cake', 'last_song'];
+async function planIdeas(env, ev) {
+  const db = env.DB;
+  const [songs, plans] = await db.batch([
+    db.prepare(`SELECT key, title, artist, COUNT(DISTINCT event_id) AS n FROM (
+        SELECT event_id, song_key AS key, title, artist FROM requests WHERE status IN ('played', 'playing') AND event_id <> ?1
+        UNION ALL SELECT event_id, item_key AS key, title, artist FROM must_play WHERE played_at > 0 AND in_library = 1 AND event_id <> ?1)
+      GROUP BY key HAVING n >= ?2 ORDER BY n DESC, title LIMIT 60`).bind(ev.id, IDEA_MIN_EVENTS),
+    db.prepare(`SELECT id, plan_notes FROM events WHERE id <> ? AND plan_notes <> ''`).bind(ev.id),
+  ]);
+  const byMoment = {};
+  for (const id of IDEA_MOMENTS) byMoment[id] = new Map();
+  for (const e of plans.results) {
+    const plan = readPlan(e);
+    for (const id of IDEA_MOMENTS) {
+      const m = plan.moments[id];
+      if (!m || !m.title || m.skip) continue;
+      const k = m.in_library && m.key ? m.key : 'f' + groupKey(m.title, m.artist);
+      const cur = byMoment[id].get(k) || { key: m.in_library ? m.key : '', title: m.title, artist: m.artist, in_library: m.in_library, events: new Set() };
+      cur.events.add(e.id); byMoment[id].set(k, cur);
+    }
+  }
+  const moments = {};
+  for (const [id, mp] of Object.entries(byMoment)) {
+    const top = [...mp.values()].filter((x) => x.events.size >= IDEA_MIN_EVENTS).sort((x, y) => y.events.size - x.events.size).slice(0, 8)
+      .map(({ events, ...x }) => ({ ...x, n: events.size }));
+    if (top.length) moments[id] = top;
+  }
+  return json({ songs: songs.results, moments, min_events: IDEA_MIN_EVENTS });
+}
+
 async function djPlan(request, env, ev) {
   if (request.method === 'POST') {
     const b = await readJSON(request);
@@ -1026,7 +1343,7 @@ async function djPlan(request, env, ev) {
       : env.DB.prepare('UPDATE must_play SET played_at = ? WHERE event_id = ? AND item_key = ?').bind(b.played ? Date.now() : 0, ev.id, k);
     await env.DB.batch([write, bumpRev(env.DB, ev.id)]);
   }
-  return json(await planData(env, ev));
+  return json({ ...(await planData(env, ev)), changes: await planChanges(env, ev), plan_edited_at: Number(ev.plan_edited_at || 0), plan_seen_at: Number(ev.plan_seen_at || 0) });
 }
 // Printable run sheet: moments in order, lists, rules and the guest requests setting, with DJ-only BPM/key.
 async function runSheet(env, ev) {
@@ -1035,7 +1352,88 @@ async function runSheet(env, ev) {
   const info = await libInfo(env.DB, [...new Set(keys)]);
   const withInfo = (x) => ({ ...x, info: (x.in_library && info.get(x.key)) || [] });
   return json({ event: djEvent(ev), moments: d.moments.map(withInfo), must: d.must.map(withInfo), nice: d.nice.map(withInfo), dnp: d.dnp, rules: d.rules,
-    other: d.other, guest_requests: d.guest_requests, guest_requests_by: d.guest_requests_by, generated: Date.now() });
+    other: d.other, intros: d.intros, clean: d.clean, guest_requests: d.guest_requests, guest_requests_by: d.guest_requests_by, generated: Date.now() });
+}
+
+// ---------- playlists for DJ software (Couple tab → Export) ----------
+// M3U8 needs each track's file location: the 6th info field, from a library upload with a Location / Path column
+// (scripts/convert-library.mjs keeps relative_path). Relative locations are joined to the booth's "Music folder"
+// setting (meta music_root). CSV and plain-text tracklists work without locations.
+const EXPORT_LISTS = { moments: 'Moments', must: 'Must Play', nice: 'Nice to Play', all: 'Everything' };
+const isAbsPath = (p) => /^([a-zA-Z]:[\\/]|\/|\\\\|~)/.test(p);
+function joinPath(root, path) {
+  if (!path || isAbsPath(path) || !root) return path;
+  const win = root.includes('\\') && !root.includes('/');
+  const sep = win ? '\\' : '/';
+  return root.replace(/[\\/]+$/, '') + sep + path.replace(/^[\\/]+/, '').replace(/[\\/]/g, sep);
+}
+// The version to load for a song: a clean one on a clean night, then one whose file location is known,
+// then the plainest title (pickVersion's rule).
+function exportVersion(vs, cleanNight) {
+  let pool = vs;
+  if (cleanNight) { const c = pool.filter((v) => !isExplicitVersion(v.title)); if (c.length) pool = c; }
+  const withPath = pool.filter((v) => pathOf(v.info));
+  if (withPath.length) pool = withPath;
+  const best = pickVersion(pool);
+  return pool.find((v) => (v.base || baseTitle(v.title)) === best.title && v.artist === best.artist) || pool[0];
+}
+async function playlistItems(env, ev, list) {
+  const d = await planData(env, ev);
+  const rows = [];
+  if (list === 'moments' || list === 'all') for (const m of d.moments) if (m.title && !m.skip) rows.push({ section: 'Moments', moment: m.label, time: m.time, ...m });
+  if (list === 'must' || list === 'all') for (const m of d.must) rows.push({ section: 'Must Play', ...m });
+  if (list === 'nice' || list === 'all') for (const m of d.nice) rows.push({ section: 'Nice to Play', ...m });
+  const meta = await getMeta(env.DB);
+  const t = libTable(meta);
+  const keys = [...new Set(rows.filter((r) => r.in_library && r.key).map((r) => r.key))];
+  const vs = new Map();
+  if (t && libGrouped(meta) && keys.length) {
+    const { results } = await env.DB.prepare(`SELECT gkey, title, artist, base${meta.library_info === '1' ? ', info' : ''} FROM ${t} WHERE gkey IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(keys)).all();
+    for (const r of results) { if (!vs.has(r.gkey)) vs.set(r.gkey, []); vs.get(r.gkey).push(r); }
+  }
+  const root = meta.music_root || '';
+  return { d, items: rows.map((r) => {
+    const v = r.in_library && vs.get(r.key) ? exportVersion(vs.get(r.key), !!ev.clean_only) : null;
+    const info = (v && v.info) || '';
+    const f = info.split('|');
+    return { ...r, file: v ? v.title : '', path: joinPath(root, pathOf(info)), seconds: secondsOf(info), bpm: f[0] || '', mkey: f[1] || '' };
+  }) };
+}
+async function exportPlaylist(request, env, ev) {
+  const q = new URL(request.url).searchParams;
+  const list = EXPORT_LISTS[q.get('list')] ? q.get('list') : 'all';
+  const format = ['m3u8', 'csv', 'txt'].includes(q.get('format')) ? q.get('format') : 'm3u8';
+  const { items } = await playlistItems(env, ev, list);
+  const name = `${ev.display_name || ev.name} - ${EXPORT_LISTS[list]}`;
+  const base = `${ev.slug}-${list}`;
+  const line = (x) => `${x.artist ? `${x.artist} - ` : ''}${x.title}`;
+  let body, type, ext = format;
+  if (format === 'm3u8') {
+    const lines = ['#EXTM3U', `#PLAYLIST:${name}`];
+    for (const x of items) {
+      if (x.path) lines.push(`#EXTINF:${x.seconds || -1},${line(x)}`, x.path);
+      else lines.push(`# NOT FOUND (${x.in_library ? 'no file location in the library upload' : 'not in library'}): ${line(x)}`);
+    }
+    body = lines.join('\r\n') + '\r\n'; type = 'audio/x-mpegurl; charset=utf-8';
+  } else if (format === 'csv') {
+    const rows = [['Section', '#', 'Time', 'Moment', 'Title', 'Artist', 'Version', 'BPM', 'Key', 'Note', 'In library', 'File location']];
+    const n = {};
+    for (const x of items) {
+      n[x.section] = (n[x.section] || 0) + 1;
+      rows.push([x.section, n[x.section], clock(x.time || ''), x.moment || '', x.title, x.artist, x.file, x.bpm, x.mkey, x.note || '', x.in_library ? 'yes' : 'no', x.path]);
+    }
+    body = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'; type = 'text/csv; charset=utf-8';
+  } else {
+    const out = [name, ''];
+    let sec = '';
+    for (const x of items) {
+      if (x.section !== sec) { if (sec) out.push(''); sec = x.section; out.push(sec.toUpperCase()); }
+      out.push(`${x.moment ? `${x.time ? clock(x.time) + ' ' : ''}${x.moment}: ` : ''}${line(x)}${x.in_library ? '' : ' (not in library)'}`);
+    }
+    body = out.join('\r\n') + '\r\n'; type = 'text/plain; charset=utf-8';
+  }
+  return new Response(body, { headers: { 'content-type': type, 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${base}.${ext}"`,
+    'x-found': String(items.filter((x) => x.path).length), 'x-total': String(items.length) } });
 }
 
 function csvCell(v) {
@@ -1054,6 +1452,11 @@ async function exportCSV(env, ev) {
     rows.push([r.title, r.artist, r.votes, r.by, r.voters.map((n) => n || '(no name)').join(', '), r.status,
       r.notes.map((n) => (n.name ? `${n.name}: ` : '') + n.note).join(' | '), fmtTime(r.created_at), r.status === 'queue' ? '' : fmtTime(r.updated_at)]);
   }
+  const ASKED = { new: 'asked (not in library)', ok: 'will play (not in library)', played: 'played (not in library)', no: 'passed (not in library)' };
+  for (const a of data.asks || []) {
+    rows.push([a.title, a.artist, a.count, a.by, a.voters.map((n) => n || '(no name)').join(', '), ASKED[a.status] || a.status,
+      a.notes.map((n) => (n.name ? `${n.name}: ` : '') + n.note).join(' | '), fmtTime(a.created_at), a.status === 'new' ? '' : fmtTime(a.updated_at)]);
+  }
   const csv = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   return new Response(csv, {
     headers: {
@@ -1067,7 +1470,8 @@ async function exportCSV(env, ev) {
 async function libraryStatus(env) {
   const m = await getMeta(env.DB);
   return { count: Number(m.library_count || 0), groups: Number(m.library_groups || 0), grouped: libGrouped(m) || !libTable(m),
-    updated: Number(m.library_updated || 0), source: m.library_source || '', version: m.library_version };
+    updated: Number(m.library_updated || 0), source: m.library_source || '', version: m.library_version, music_root: m.music_root || '',
+    paths: Number(m.library_paths || 0), email: !!(env.EMAIL && env.MAIL_TO) };
 }
 async function libraryBegin(env) {
   const db = env.DB;
@@ -1109,9 +1513,11 @@ async function switchLibrary(db, table, source) {
   const old = libTable(meta);
   const { n } = await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first();
   const { g } = await db.prepare(`SELECT COUNT(DISTINCT gkey) AS g FROM ${table}`).first();
+  // Tracks with a file location (6th info field), for the booth's "playlist exports can find N files" line.
+  const { lp } = await db.prepare(`SELECT COUNT(*) AS lp FROM ${table} WHERE info LIKE '%|%|%|%|%|_%'`).first().catch(() => ({ lp: 0 }));
   const now = Date.now();
   await setMeta(db, { library_table: table, library_version: String(now), library_count: String(n), library_groups: String(g),
-    library_updated: String(now), library_source: source, library_schema: '2', library_info: '1' });
+    library_updated: String(now), library_source: source, library_schema: '2', library_info: '1', library_paths: String(lp || 0) });
   if (old && old !== table) await db.prepare(`DROP TABLE IF EXISTS ${old}`).run();
   return { count: n, groups: g, updated: now, version: String(now) };
 }
@@ -1203,7 +1609,7 @@ async function promoteTypedSongs(db) {
       const g = m.title && !m.in_library ? groupKey(m.title, m.artist) : '';
       if (g && have.has(g)) { Object.assign(m, { key: g, in_library: 1 }); changed = true; n++; }
     }
-    if (changed) stmts.push(db.prepare('UPDATE events SET plan_notes = ? WHERE id = ?').bind(JSON.stringify({ v: 2, moments: plan.moments, other: plan.other }), id));
+    if (changed) stmts.push(db.prepare('UPDATE events SET plan_notes = ? WHERE id = ?').bind(planJSON(plan), id));
   }
   if (stmts.length) await db.batch(stmts);
   return n;
@@ -1307,20 +1713,35 @@ async function route(request, env, ctx, url, p, m) {
     if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/vote$/)) && m === 'POST') return vote(request, env, ctx, mm[1]);
     if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/blocked$/)) && m === 'GET') return guestBlocked(request, env, ctx, mm[1]);
     if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/live$/)) && m === 'GET') return liveConnect(request, env, url, mm[1]);
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/ask$/)) && m === 'POST') return guestAsk(request, env, ctx, mm[1]);
+    if ((mm = p.match(/^\/api\/e\/([a-z0-9-]+)\/asks$/)) && m === 'GET') return guestAsks(request, env, mm[1]);
+    if (p === '/api/explicit' && m === 'GET') return explicitKeys(request, env, ctx);
     if ((mm = p.match(/^\/api\/plan\/([^/]+)(\/[a-z]+)?$/))) {
       if (!PLAN_RE.test(mm[1])) return json({ error: 'This planning link is not valid.' }, 404);
       const ev = await env.DB.prepare('SELECT * FROM events WHERE plan_token = ?').bind(mm[1]).first();
       if (!ev) return json({ error: 'This planning link is not valid (it may have been replaced by your DJ).' }, 404);
       const sub = mm[2] || '';
-      if (sub === '' && m === 'GET') return planGet(env, ev);
+      if (sub === '' && m === 'GET') {
+        // "Couple last opened" for the booth, written at most every 10 minutes (no rev bump: nothing guests see).
+        const now = Date.now();
+        if (now - Number(ev.plan_seen_at || 0) > 600_000) ctx.waitUntil(env.DB.prepare('UPDATE events SET plan_seen_at = ? WHERE id = ?').bind(now, ev.id).run().catch(() => {}));
+        return planGet(env, ev);
+      }
       if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
       if (sub === '/genres' && m === 'GET') return json(await genresPayload(env, request.url));
+      if (sub === '/ideas' && m === 'GET') return planIdeas(env, ev);
       if (m === 'POST' && ev.status !== 'active') return json({ error: 'This event is archived, so the lists are read-only.' }, 410);
+      if (m === 'POST' && planLocked(ev)) return json({ error: `Planning closed on ${fmtDay(ev.plan_lock)}. Ask your DJ for any last changes.`, locked: true }, 423);
       const write = m !== 'POST' ? null
-        : sub === '/must' ? planMust : sub === '/dnp' ? planDnp : sub === '/notes' ? planNotes : sub === '/moment' ? planMoment : sub === '/settings' ? planSettings : null;
+        : sub === '/must' ? planMust : sub === '/dnp' ? planDnp : sub === '/notes' ? planNotes : sub === '/moment' ? planMoment : sub === '/settings' ? planSettings
+        : sub === '/timeline' ? planTimeline : sub === '/intros' ? planIntros : null;
       if (!write) return json({ error: 'Not found' }, 404);
+      const before = await planBody(env, ev);
       const res = await write(request, env, ev);
-      if (res.status < 300) notifyLive(env, ctx, ev.id);
+      if (res.status < 300) {
+        try { await logPlanChanges(env, ev, before, await res.clone().json()); } catch (err) { console.error('plan log', err); }
+        notifyLive(env, ctx, ev.id);
+      }
       return res;
     }
 
@@ -1367,7 +1788,8 @@ export default {
   },
   // Daily cron (wrangler.toml [triggers]): close events that are over, and drop guest data that's no longer needed.
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(autoArchive(env).then(() => forgetGuests(env)).catch((err) => { console.error(err); return recordError(env, 'daily cron', err); }));
+    ctx.waitUntil(autoArchive(env).then(() => forgetGuests(env)).catch((err) => { console.error(err); return recordError(env, 'daily cron', err); })
+      .then(() => planDigest(env)).catch((err) => { console.error(err); return recordError(env, 'planning email', err); }));
   },
 };
 
@@ -1400,6 +1822,62 @@ async function serverErrors(env) {
   return m.err_count ? { count: Number(m.err_count), first_at: Number(m.err_first_at || 0), last_at: Number(m.err_last_at || 0), last: m.err_last || '' } : null;
 }
 
+// ---------- daily planning email to the DJ ----------
+// Once a day (with the cron): what each couple changed since the last email, plus deadline reminders 7, 3 and 1
+// days before the planning deadline, on the last day, and the day after it closes. Sent from MAIL_FROM to
+// MAIL_TO through Email Routing (the EMAIL send_email binding in wrangler.toml); skipped when either is missing.
+const REMIND_DAYS = { 7: 'closes in 7 days', 3: 'closes in 3 days', 1: 'closes tomorrow', 0: 'closes today (last day)', '-1': 'closed yesterday' };
+async function sendMail(env, subject, text, html) {
+  await env.EMAIL.send({ to: env.MAIL_TO, from: { email: env.MAIL_FROM || 'djbooth@predigg.com', name: 'DJ Booth' }, subject, text, html });
+}
+const ctStamp = (ms) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(ms));
+function digestMail(env, sections) {
+  const booth = `${env.APP_URL || ''}/dj`;
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const names = sections.map((x) => x.ev.display_name || x.ev.name);
+  const subject = sections.length === 1 ? `Planning: ${names[0]}${sections[0].changes.length ? ` (${sections[0].changes.length} change${sections[0].changes.length === 1 ? '' : 's'})` : ''}` : `Planning updates: ${names.join(', ')}`;
+  const text = [], html = [];
+  for (const { ev, changes, reminder } of sections) {
+    const head = `${ev.display_name || ev.name} · ${fmtDay(ev.event_date)}`;
+    text.push(head, '='.repeat(head.length));
+    html.push(`<h2 style="margin:18px 0 4px;font-size:18px">${esc(head)}</h2>`);
+    if (reminder) { text.push(`⏰ Planning ${reminder} (${fmtDay(ev.plan_lock)}).`); html.push(`<p style="margin:4px 0;font-weight:700">⏰ Planning ${esc(reminder)} (${esc(fmtDay(ev.plan_lock))}).</p>`); }
+    if (changes.length) {
+      text.push(...changes.map((c) => `- ${c.line}  (${ctStamp(c.at)})`));
+      html.push(`<ul style="margin:6px 0;padding-left:20px">${changes.map((c) => `<li>${esc(c.line)} <span style="color:#777;font-size:12px">${esc(ctStamp(c.at))}</span></li>`).join('')}</ul>`);
+    }
+    if (changes.length >= 80) { text.push('…more in the DJ booth.'); html.push('<p>…more in the DJ booth.</p>'); }
+    text.push('');
+  }
+  text.push(`DJ booth: ${booth}`);
+  html.push(`<p style="margin-top:18px"><a href="${esc(booth)}">Open the DJ booth</a> (Couple tab)</p>`);
+  return { subject, text: text.join('\n'), html: `<div style="font:15px/1.5 system-ui,-apple-system,sans-serif;color:#16121f">${html.join('')}</div>` };
+}
+async function planDigest(env, { force = false } = {}) {
+  if (!env.EMAIL || !env.MAIL_TO) return { sent: false, why: 'email not set up' };
+  const db = env.DB;
+  const today = todayISO();
+  if (!force && (await getMeta(db)).digest_day === today) return { sent: false, why: 'already sent today' };
+  const { results: evs } = await db.prepare(`SELECT * FROM events WHERE status = 'active' AND (plan_edited_at > plan_mailed_at OR (plan_lock >= ? AND plan_lock <= ?)) ORDER BY event_date`)
+    .bind(todayISO(-1), todayISO(7)).all();
+  const sections = [];
+  for (const ev of evs) {
+    const changes = ev.plan_edited_at > ev.plan_mailed_at
+      ? (await db.prepare('SELECT at, line FROM plan_changes WHERE event_id = ? AND at > ? ORDER BY at ASC LIMIT 80').bind(ev.id, ev.plan_mailed_at).all()).results : [];
+    const days = ev.plan_lock ? Math.round((Date.parse(ev.plan_lock + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000) : null;
+    const reminder = days !== null ? REMIND_DAYS[days] || '' : '';
+    if (changes.length || reminder) sections.push({ ev, changes, reminder });
+  }
+  if (!sections.length) return { sent: false, why: 'nothing new' };
+  const m = digestMail(env, sections);
+  await sendMail(env, m.subject, m.text, m.html);
+  await db.batch([
+    ...sections.filter((x) => x.changes.length).map((x) => db.prepare('UPDATE events SET plan_mailed_at = ? WHERE id = ?').bind(Number(x.ev.plan_edited_at), x.ev.id)),
+    db.prepare(`INSERT INTO meta (key, value) VALUES ('digest_day', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(today),
+  ]);
+  return { sent: true, events: sections.length };
+}
+
 // Guest data retention. IP addresses only serve the spam limits (10-minute window), so they're cleared after
 // IP_KEEP_DAYS. Guest names and notes are cleared GUEST_KEEP_DAYS after the event date; the requests, vote
 // counts and played history stay. The phone's random device id is kept (it isn't personal, and it stops a
@@ -1428,6 +1906,25 @@ async function djApi(request, env, ctx, p, m) {
   }
   if (p === '/api/dj/events' && m === 'POST') return createEvent(request, env);
   if (p === '/api/dj/library' && m === 'GET') return json(await libraryStatus(env));
+  if (p === '/api/dj/email-test' && m === 'POST') {
+    if (!env.EMAIL || !env.MAIL_TO) return json({ error: 'Email is not set up (EMAIL binding and MAIL_TO in wrangler.toml).' }, 501);
+    // Sends whatever the next daily email would say right now (without marking it sent), or a short test note.
+    const db = env.DB;
+    const { results: evs } = await db.prepare(`SELECT * FROM events WHERE status = 'active' AND plan_edited_at > plan_mailed_at ORDER BY event_date`).all();
+    const sections = [];
+    for (const ev of evs) sections.push({ ev, reminder: '', changes: (await db.prepare('SELECT at, line FROM plan_changes WHERE event_id = ? AND at > ? ORDER BY at ASC LIMIT 80').bind(ev.id, ev.plan_mailed_at).all()).results });
+    const mail = sections.length ? digestMail(env, sections) : { subject: 'DJ Booth test email', text: `Planning emails work. Nothing new from couples since the last daily email.\n\n${env.APP_URL || ''}/dj`, html: `<p>Planning emails work. Nothing new from couples since the last daily email.</p><p><a href="${env.APP_URL || ''}/dj">Open the DJ booth</a></p>` };
+    try { await sendMail(env, '[Test] ' + mail.subject, mail.text, mail.html); } catch (err) { console.error('email test', err); return json({ error: `Email failed: ${err.message}` }, 502); }
+    return json({ ok: true, to: env.MAIL_TO, events: sections.length });
+  }
+  if (p === '/api/dj/settings' && m === 'POST') {
+    // Music folder that relative file locations are joined to in playlist exports, e.g. /Users/me/Music or D:\\Music.
+    const b = await readJSON(request);
+    if (!b || typeof b.music_root !== 'string') return json({ error: 'Bad settings' }, 400);
+    const root = b.music_root.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 300);
+    await setMeta(env.DB, { music_root: root });
+    return json({ ok: true, music_root: root });
+  }
   if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);
   if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
   if ((p === '/api/dj/library/commit' || p === '/api/dj/library/regroup') && m === 'POST') {
@@ -1460,6 +1957,7 @@ async function djApi(request, env, ctx, p, m) {
     if (sub === '/plan' && m === 'GET') return djPlan(request, env, ev);
     if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
     if (sub === '/runsheet' && m === 'GET') return runSheet(env, ev);
+    if (sub === '/playlist' && m === 'GET') return exportPlaylist(request, env, ev);
   }
   return json({ error: 'Not found' }, 404);
 }
@@ -1471,6 +1969,7 @@ async function djEventWrite(request, env, ev, sub, m) {
   if (sub === '/dnp') return dnpChange(request, env, ev);
   if (sub === '/plan-token') return regenPlanToken(request, env, ev);
   if (sub === '/plan') return djPlan(request, env, ev);
+  if (sub === '/ask') return djAskAction(request, env, ev);
   return json({ error: 'Not found' }, 404);
 }
 

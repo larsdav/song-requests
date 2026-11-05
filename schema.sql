@@ -1,6 +1,7 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v6
+-- Song Requests schema (Cloudflare D1 / SQLite) — v9
 -- Fresh install: run this file. Upgrading: run the migrations/ files after the version you have
--- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4, 0006_lighter_polling from v5).
+-- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4, 0006_lighter_polling from v5,
+-- 0007_played from v6, 0008_planning from v7/v8).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
 CREATE TABLE IF NOT EXISTS events (
@@ -24,7 +25,12 @@ CREATE TABLE IF NOT EXISTS events (
   guest_requests TEXT NOT NULL DEFAULT 'free',  -- couple's choice: free | discretion | off (DJ can override)
   guest_requests_by TEXT NOT NULL DEFAULT '',   -- '' | couple | dj (who set it last)
   rules_rev INTEGER NOT NULL DEFAULT 0,         -- bumps when artist/genre Do Not Play rules change
-  rev INTEGER NOT NULL DEFAULT 0                -- change counter: +1 on every write guests/DJ/screen see (cheap polling)
+  rev INTEGER NOT NULL DEFAULT 0,               -- change counter: +1 on every write guests/DJ/screen see (cheap polling)
+  plan_lock TEXT NOT NULL DEFAULT '',           -- YYYY-MM-DD: the couple's page turns read-only after this day ('' = never)
+  plan_edited_at INTEGER NOT NULL DEFAULT 0,    -- last change the couple made (ms)
+  plan_seen_at INTEGER NOT NULL DEFAULT 0,      -- last time the planning link was opened (ms, at most every 10 min)
+  plan_mailed_at INTEGER NOT NULL DEFAULT 0,    -- couple changes up to here are in a daily email to the DJ
+  clean_only INTEGER NOT NULL DEFAULT 0         -- 1 = guests can't find songs the library only has in explicit versions
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 
@@ -104,6 +110,32 @@ CREATE TABLE IF NOT EXISTS dnp_rules (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (event_id, kind, value)
 ) WITHOUT ROWID;
+
+-- What the couple changed, one line each (shown in the booth, mailed to the DJ once a day).
+CREATE TABLE IF NOT EXISTS plan_changes (
+  event_id INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  line TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plan_changes ON plan_changes(event_id, at);
+
+-- Guests asking for a song that isn't in the library (ask_key = 'f' + group key of what they typed).
+-- One row per phone; the DJ's answer (status new | ok | played | no) is set on every row of the song.
+CREATE TABLE IF NOT EXISTS song_asks (
+  event_id INTEGER NOT NULL,
+  ask_key TEXT NOT NULL,
+  device TEXT NOT NULL,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'new',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (event_id, ask_key, device)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_asks_device_time ON song_asks(device, created_at);
 
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
