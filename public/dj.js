@@ -193,11 +193,21 @@ function renderEventSel() {
     $('dnpEventName').textContent = ev.name;
     $('mustEventName').textContent = ev.name;
     $('mustPlanUrl').textContent = planUrl(ev);
+    setOpen($('planLink'), planUrl(ev)); setOpen($('mustPlanOpen'), planUrl(ev));
     $('runLink').href = `/dj/run?event=${ev.id}`;
   }
 }
 $('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; shown = { id: null, rev: null }; render(); refresh(); };
 const planUrl = (ev) => (ev && ev.plan_token ? `${location.origin}/p/${ev.plan_token}` : '');
+// An "open in new tab" link that hides itself when there's nowhere to go (e.g. no planning token yet).
+function setOpen(a, url) { a.hidden = !url; if (url) a.href = url; else a.removeAttribute('href'); }
+// Every page for one event, for the Events list rows.
+const pageLinks = (e) => `<div class="qlinks">
+  <a href="/e/${esc(e.slug)}" target="_blank" rel="noopener">📱 Guest</a>
+  <a href="/e/${esc(e.slug)}/screen" target="_blank" rel="noopener">📺 Screen</a>
+  <a href="/e/${esc(e.slug)}/card" target="_blank" rel="noopener">🖨️ Cards</a>
+  ${e.plan_token ? `<a href="${esc(planUrl(e))}" target="_blank" rel="noopener">💍 Couple</a>` : ''}
+  <a href="/dj/run?event=${e.id}" target="_blank" rel="noopener">🗒️ Run sheet</a></div>`;
 function windowText(ev) {
   if (!ev || ev.status !== 'active') return '';
   if (ev.paused) return ' · requests PAUSED';
@@ -217,6 +227,7 @@ function renderEventList() {
         <div class="t">${e.color ? `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${esc(e.color)};margin-right:6px"></span>` : ''}${esc(e.name)}${e.status === 'archived' ? '<span class="tag archived">archived</span>' : ''}${e.id === eventId ? '<span class="tag played">selected</span>' : ''}</div>
         <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}</div>
         <div class="when"><code>/e/${esc(e.slug)}</code>${e.open_label || e.close_label ? ` · 🕗 ${e.open_label ? 'opens ' + esc(e.open_label) : ''}${e.open_label && e.close_label ? ', ' : ''}${e.close_label ? 'closes ' + esc(e.close_label) : ''}` : ''}</div>
+        ${pageLinks(e)}
       </div>
       <div class="acts">
         <button class="btn ghost" data-ev="open" data-id="${e.id}">Open</button>
@@ -268,7 +279,7 @@ $('eventList').addEventListener('click', async (e) => {
     $('evDisplay').value = ev.display_name || ''; $('evWelcome').value = ev.welcome || ''; $('evHashtag').value = ev.hashtag || '';
     $('evGr').value = ev.guest_requests || 'free'; $('evGrBy').textContent = ev.guest_requests_by ? `Last set by ${ev.guest_requests_by === 'dj' ? 'you' : 'the couple'}` : '';
     $('evMustLimit').value = String(ev.must_limit ?? 25); $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`;
-    $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev);
+    $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev); setOpen($('planOpen'), planUrl(ev));
     $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
     $('evHint').textContent = 'Changing the guest link name breaks QR cards you already printed for this event.';
     $('eventFormPanel').scrollIntoView({ behavior: 'smooth' });
@@ -581,7 +592,7 @@ document.addEventListener('click', async (e) => {
   if (b.dataset.plan === 'copy') { toast((await copyText(planUrl(ev))) ? 'Planning link copied' : 'Copy failed — select the link instead', false); return; }
   if (b.dataset.plan === 'regen') {
     if (!confirm(`Make a new planning link for “${ev.name}”? The old link will stop working.`)) return;
-    try { const j = await api(`/api/dj/events/${ev.id}/plan-token`, { method: 'POST', body: '{}' }); Object.assign(ev, j.event); $('planUrl').textContent = planUrl(ev); renderEventSel(); toast('New planning link made'); }
+    try { const j = await api(`/api/dj/events/${ev.id}/plan-token`, { method: 'POST', body: '{}' }); Object.assign(ev, j.event); $('planUrl').textContent = planUrl(ev); setOpen($('planOpen'), planUrl(ev)); renderEventSel(); renderEventList(); toast('New planning link made'); }
     catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
     return;
   }
