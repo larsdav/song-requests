@@ -32,7 +32,7 @@ async function req(path, { method = 'GET', body, dj = true, ip } = {}) {
   let j = null; try { j = JSON.parse(text); } catch {}
   return { status: r.status, j, text, headers: r.headers };
 }
-const newEvent = async (name, extra = {}) => (await req('/api/dj/events', { method: 'POST', body: { name, date: '2099-06-01', ...extra } })).j.event;
+const newEvent = async (name, extra = {}) => (await req('/api/dj/events', { method: 'POST', body: { name, date: '2099-06-01', guest_cap: 0, ...extra } })).j.event;
 const plan = (ev, sub = '', body) => req(`/api/plan/${ev.plan_token}${sub}`, { method: body ? 'POST' : 'GET', body, dj: false });
 
 before(async () => {

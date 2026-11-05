@@ -25,10 +25,11 @@ const genreOptions = ({ genres = [], buckets = [] }) => {
 const genrePick = (v) => { const i = v.indexOf(':'); return { rule: v.slice(0, i) === 'bucket' ? 'bucket' : 'genre', value: v.slice(i + 1) }; };
 
 // "Requested by Sarah +4": first requester, then upvoters (tap to list). Names are DJ-only.
-function byLine(r) {
+function byLine(r, block) {
   if (!r.by && !(r.voters || []).some(Boolean)) return '';
   const others = (r.voters || []).map((n) => n || 'guest');
-  return `<div class="by">🙋 Requested by <b>${esc(r.by || 'a guest')}</b>${others.length ? ` <button type="button" class="byx" data-voters>+${others.length}</button><div class="voters" hidden>Upvoted by ${others.map(esc).join(', ')}</div>` : ''}</div>`;
+  const blk = block && r.by !== 'DJ' ? ` <button type="button" class="byx blk" data-block="${esc(r.key)}" data-name="${esc(r.by || 'this guest')}" title="Block this guest's phone for this event">🚫 Block</button>` : '';
+  return `<div class="by">🙋 Requested by <b>${esc(r.by || 'a guest')}</b>${blk}${others.length ? ` <button type="button" class="byx" data-voters>+${others.length}</button><div class="voters" hidden>Upvoted by ${others.map(esc).join(', ')}</div>` : ''}</div>`;
 }
 const noteLine = (n) => `<div>💬 ${n.name ? `<b>${esc(n.name)}:</b> ` : ''}${esc(n.note)}</div>`;
 function grText(ev) {
@@ -236,7 +237,8 @@ function renderEventList() {
       <div class="votes" style="font-size:20px">${e.queued}<small>queued</small></div>
       <div class="meta">
         <div class="t">${e.color ? `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${esc(e.color)};margin-right:6px"></span>` : ''}${esc(e.name)}${e.status === 'archived' ? '<span class="tag archived">archived</span>' : ''}${e.id === eventId ? '<span class="tag played">selected</span>' : ''}</div>
-        <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}${e.plan_edited_at ? ` · 💍 couple edited ${esc(since(e.plan_edited_at))}` : e.plan_seen_at ? ` · 💍 couple opened ${esc(since(e.plan_seen_at))}` : ''}${e.plan_lock ? ` · ${e.plan_locked ? '🔒 planning closed' : `🗓️ planning closes ${esc(fmtDate(e.plan_lock))}`}` : ''}${e.clean_only ? ' · 🧼 clean' : ''}</div>
+        <div class="a">${esc(fmtDate(e.date))} · ${e.total} request${e.total == 1 ? '' : 's'}${e.clean_only ? ' · 🧼 clean' : ''}</div>
+        ${e.progress ? `<div class="prog" title="Couple's planning so far">💍 ${e.plan_edited_at ? `edited ${esc(since(e.plan_edited_at))}` : e.plan_seen_at ? `opened ${esc(since(e.plan_seen_at))}, no changes` : 'not opened yet'}${e.plan_lock ? ` · ${e.plan_locked ? '🔒 planning closed' : `🗓️ closes ${esc(fmtDate(e.plan_lock))}`}` : ''} · ⭐ ${e.progress.must}${e.must_limit ? `/${e.must_limit}` : ''} Must · 🙂 ${e.progress.nice} Nice · 🚫 ${e.progress.dnp} · 💃 ${e.progress.moments_done}/${e.progress.moments_total} moments · 📣 ${e.progress.intros} intros</div>` : ''}
         <div class="when"><code>/e/${esc(e.slug)}</code>${e.open_label || e.close_label ? ` · 🕗 ${e.open_label ? 'opens ' + esc(e.open_label) : ''}${e.open_label && e.close_label ? ', ' : ''}${e.close_label ? 'closes ' + esc(e.close_label) : ''}` : ''}</div>
         ${pageLinks(e)}
       </div>
@@ -252,7 +254,7 @@ function resetEventForm() {
   $('eventForm').reset();
   $('evNoColor').checked = true; $('evColor').value = '#f5c66b';
   $('evMustLimit').value = '25'; $('evWelcomeN').textContent = '0/140'; $('evGr').value = 'free'; $('evGrBy').textContent = '';
-  $('evLock').value = ''; $('evClean').checked = false;
+  $('evLock').value = ''; $('evClean').checked = false; $('evCap').value = '3';
   $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
   $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
   $('planBox').hidden = true;
@@ -263,7 +265,7 @@ $('eventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value,
     display_name: $('evDisplay').value.trim(), welcome: $('evWelcome').value.trim(), hashtag: $('evHashtag').value.trim(), must_limit: $('evMustLimit').value === '' ? 25 : Number($('evMustLimit').value),
-    plan_lock: $('evLock').value, clean: $('evClean').checked };
+    plan_lock: $('evLock').value, clean: $('evClean').checked, guest_cap: $('evCap').value === '' ? 0 : Number($('evCap').value) };
   const ed = editingId && events.find((x) => x.id === editingId);
   if (ed ? (ed.guest_requests || 'free') !== $('evGr').value : $('evGr').value !== 'free') body.guest_requests = $('evGr').value; // only send a change (marks it as set by the DJ)
   const slug = $('evSlug').value.trim().toLowerCase();
@@ -292,7 +294,7 @@ $('eventList').addEventListener('click', async (e) => {
     $('evDisplay').value = ev.display_name || ''; $('evWelcome').value = ev.welcome || ''; $('evHashtag').value = ev.hashtag || '';
     $('evGr').value = ev.guest_requests || 'free'; $('evGrBy').textContent = ev.guest_requests_by ? `Last set by ${ev.guest_requests_by === 'dj' ? 'you' : 'the couple'}` : '';
     $('evMustLimit').value = String(ev.must_limit ?? 25); $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`;
-    $('evLock').value = ev.plan_lock || ''; $('evClean').checked = !!ev.clean_only;
+    $('evLock').value = ev.plan_lock || ''; $('evClean').checked = !!ev.clean_only; $('evCap').value = String(ev.guest_cap ?? 0);
     $('planBox').hidden = false; $('planUrl').textContent = planUrl(ev); setOpen($('planOpen'), planUrl(ev));
     $('eventFormTitle').textContent = `✏️ Edit “${ev.name}”`; $('evSave').textContent = 'Save changes'; $('evCancel').hidden = false;
     $('evHint').textContent = 'Changing the guest link name breaks QR cards you already printed for this event.';
@@ -331,6 +333,12 @@ function render() {
   $('pause').checked = !!(ev && ev.paused);
   $('pause').disabled = !ev || ev.status !== 'active';
   renderAsks();
+  const blocked = data.blocked || [];
+  $('blockPanel').hidden = !(tab === 'done' && blocked.length);
+  $('blockCnt').textContent = String(blocked.length);
+  $('blockList').innerHTML = blocked.map((b) => `<span class="rulechip">🚫 ${esc(b.name || 'a guest')} <small>${esc(ago(b.created_at))}</small><button type="button" data-unblock="${esc(b.device)}" data-name="${esc(b.name || 'this guest')}">Unblock</button></span>`).join('');
+  const waiting = queue.length + (data.asks || []).filter((a) => a.status === 'new' || a.status === 'ok').length;
+  $('wrapBox').hidden = !(tab === 'queue' && ev && ev.status === 'active' && waiting);
   if (tab !== 'queue' && tab !== 'done') return;
   const rows = tab === 'queue' ? queue : done;
   if (!ev) { $('list').innerHTML = '<li class="empty">No events yet — create one in the Events tab.</li>'; return; }
@@ -341,7 +349,7 @@ function render() {
       <div class="meta">
         <div class="t">${esc(r.title)}${r.status !== 'queue' ? `<span class="tag ${r.status}">${r.status}</span>` : ''}${listTag(r.key)}</div>
         <div class="a">${esc(r.artist)}${trackInfo(r.info)}</div>${verChip(r.key)}
-        ${byLine(r)}<div class="when">requested ${ago(r.created_at)}</div>
+        ${byLine(r, r.status === 'queue')}<div class="when">requested ${ago(r.created_at)}</div>
         ${r.notes.length ? `<div class="notes">${r.notes.map(noteLine).join('')}</div>` : ''}
       </div>
       <div class="acts">${r.status === 'queue'
@@ -365,7 +373,7 @@ function renderAsks() {
       : [['ok', '↩ Undo', 'ghost'], ['remove', '🗑 Remove', 'ghost']];
     return `<li class="item"><div class="votes">${a.count}<small>ask${a.count === 1 ? '' : 's'}</small></div>
       <div class="meta"><div class="t">${esc(a.title)}<span class="tag ${cls}">${label}</span><span class="tag free">not in library</span></div><div class="a">${esc(a.artist || '— no artist given')}</div>
-        <div class="by">🙋 Asked by <b>${esc(a.by || 'a guest')}</b>${others.length ? ` <button type="button" class="byx" data-voters>+${others.length}</button><div class="voters" hidden>Also asked: ${others.map(esc).join(', ')}</div>` : ''}</div>
+        <div class="by">🙋 Asked by <b>${esc(a.by || 'a guest')}</b>${a.status === 'new' || a.status === 'ok' ? ` <button type="button" class="byx blk" data-block="${esc(a.key)}" data-name="${esc(a.by || 'this guest')}">🚫 Block</button>` : ''}${others.length ? ` <button type="button" class="byx" data-voters>+${others.length}</button><div class="voters" hidden>Also asked: ${others.map(esc).join(', ')}</div>` : ''}</div>
         <div class="when">asked ${ago(a.created_at)}</div>${a.notes.length ? `<div class="notes">${a.notes.map(noteLine).join('')}</div>` : ''}</div>
       <div class="acts">${btns.map(([act, t, c]) => `<button class="btn ${c}" data-ask="${act}" data-key="${esc(a.key)}">${t}</button>`).join('')}</div></li>`;
   }).join('');
@@ -432,6 +440,26 @@ async function applyFull(ev, id, reqs) {
   } catch (e) { if (e.message !== 'unauthorized') { $('status').textContent = navigator.onLine === false ? 'Offline — will reconnect automatically…' : 'Connection lost, retrying…'; $('live').className = 'live off'; } return { ok: false }; }
 }
 
+// Block the guest who started a request or ask (their phone, for this event), or unblock from the Done tab.
+document.getElementById('tab-list').addEventListener('click', async (e) => {
+  const bl = e.target.closest('button[data-block],button[data-unblock]'); if (!bl) return;
+  e.stopPropagation();
+  const name = bl.dataset.name;
+  const body = bl.dataset.block ? { key: bl.dataset.block } : { unblock: bl.dataset.unblock };
+  if (bl.dataset.block && !confirm(`Block ${name}? Their requests, votes and asks for this event are removed, and their phone can't request again tonight. You can unblock them in the Done tab.`)) return;
+  bl.disabled = true;
+  try { const j = await api(`/api/dj/events/${eventId}/block`, { method: 'POST', body: JSON.stringify(body) }); toast(bl.dataset.block ? `🚫 Blocked ${j.name || name}` : `Unblocked ${name}`); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); bl.disabled = false; }
+  refresh();
+}, true);
+$('wrapBtn').onclick = async () => {
+  const ev = current(); if (!ev) return;
+  const n = data.requests.filter((r) => r.status === 'queue').length + (data.asks || []).filter((a) => a.status === 'new' || a.status === 'ok').length;
+  if (!confirm(`Wrap up “${ev.name}”? Requests are paused and the ${n} song${n === 1 ? '' : 's'} still waiting show “Not tonight” on guests' phones. The song playing now stays. You can Undo single songs in the Done tab and unpause anytime.`)) return;
+  try { const j = await api(`/api/dj/events/${ev.id}/wrap`, { method: 'POST', body: '{}' }); toast(`🌙 Wrapped up: ${j.requests + j.asks} song${j.requests + j.asks === 1 ? '' : 's'} marked Not tonight, requests paused`); await loadEvents(); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  refresh();
+};
 document.getElementById('tab-list').addEventListener('click', async (e) => {
   const vx = e.target.closest('button[data-voters]');
   if (vx) { const l = vx.nextElementSibling; l.hidden = !l.hidden; return; }
@@ -705,6 +733,23 @@ $('regroupBtn').onclick = async () => {
   } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
   $('regroupBtn').disabled = false;
 };
+// Events tab → Default timeline for new events.
+async function loadDefaults() {
+  try {
+    const j = await api('/api/dj/settings');
+    const hidden = new Set(j.plan_defaults.hidden);
+    $('defMoments').innerHTML = j.moments.map((m) => `<label><input type="checkbox" value="${esc(m.id)}" ${hidden.has(m.id) ? '' : 'checked'}> ${esc(m.label)}</label>`).join('');
+    if (document.activeElement !== $('defCustom')) $('defCustom').value = j.plan_defaults.custom.join(', ');
+  } catch {}
+}
+$('defaultsPanel').addEventListener('toggle', () => { if ($('defaultsPanel').open) loadDefaults(); });
+$('defaultsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const hidden = [...$('defMoments').querySelectorAll('input')].filter((x) => !x.checked).map((x) => x.value);
+  const custom = $('defCustom').value.split(',').map((x) => x.trim()).filter(Boolean);
+  try { const j = await api('/api/dj/settings', { method: 'POST', body: JSON.stringify({ plan_defaults: { hidden, custom } }) }); $('defCustom').value = j.plan_defaults.custom.join(', '); toast('💃 Default timeline saved for new events'); }
+  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+});
 $('rootForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   try { const j = await api('/api/dj/settings', { method: 'POST', body: JSON.stringify({ music_root: $('musicRoot').value }) }); $('musicRoot').value = j.music_root; toast(j.music_root ? 'Music folder saved' : 'Music folder cleared'); }

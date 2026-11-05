@@ -130,6 +130,12 @@
   .tag.asked{background:#4a3a10;color:#ffe2a8} .tag.ok{background:#173a3a;color:#bff3ea}
   .activity{display:flex;flex-wrap:wrap;gap:4px 14px;margin:10px 0 0;font-size:14px;color:var(--muted)}
   .activity b{color:var(--text)}
+  .wrapbox{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:16px 0 0}
+  .byx.blk{color:#ffb3cf;border-color:#6b2a46}
+  .defmoms{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px}
+  .defmoms label{display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px;cursor:pointer}
+  .defmoms input{width:18px;height:18px;accent-color:var(--gold)}
+  .prog{color:var(--muted);font-size:13px;margin-top:2px}
   @media (display-mode:standalone){ body{padding-top:env(safe-area-inset-top)} }
   @media (max-width:560px){ .item{flex-wrap:wrap} .acts{width:100%} .acts .btn{flex:1} .top h1{font-size:24px} }
 </style>
@@ -194,6 +200,15 @@
       </details>
       <div class="panel nowpanel" id="nowPanel" hidden></div>
       <ul class="list" id="list"></ul>
+      <div class="panel" id="blockPanel" hidden>
+        <h3>🚫 Blocked guests <span class="count" id="blockCnt"></span></h3>
+        <p class="muted" style="margin:0 0 8px">Their phones can't request or ask for songs at this event.</p>
+        <div class="rules" id="blockList"></div>
+      </div>
+      <div class="wrapbox" id="wrapBox" hidden>
+        <button class="btn ghost" type="button" id="wrapBtn">🌙 Wrap up the night</button>
+        <span class="muted">Pauses requests and tells guests “Not tonight” for everything still waiting.</span>
+      </div>
     </section>
 
     <section id="tab-must" hidden>
@@ -259,6 +274,7 @@
           <div class="field wide"><label for="evWelcome">Welcome line · optional <span class="muted" id="evWelcomeN">0/140</span></label><input id="evWelcome" maxlength="140" placeholder="Welcome to our wedding! Get your dancing shoes on 💃"></div>
           <div class="field"><label for="evMustLimit">Couple's Must Play limit</label><input id="evMustLimit" type="number" min="0" max="150" step="1" value="25" inputmode="numeric"><small class="muted">0 = no limit</small></div>
           <div class="field"><label for="evGr">Guest requests</label><select id="evGr"><option value="free">Yes, freely</option><option value="discretion">Yes, DJ's discretion</option><option value="off">No (guest page closed)</option></select><small class="muted" id="evGrBy"></small></div>
+          <div class="field"><label for="evCap">Songs one guest can have waiting</label><input id="evCap" type="number" min="0" max="20" step="1" value="3" inputmode="numeric"><small class="muted">0 = no limit. Upvotes don't count.</small></div>
           <div class="field"><label for="evLock">Couple's planning deadline · optional</label><input id="evLock" type="date"><small class="muted">Their page turns read-only the day after</small></div>
           <div class="field"><label for="evClean">Clean only</label><label class="muted" style="display:flex;gap:8px;align-items:center;min-height:48px;margin:0"><input type="checkbox" id="evClean" style="width:22px;height:22px"> Hide songs I only have in explicit versions</label><small class="muted" id="evCleanBy"></small></div>
           <div class="field"><label for="evOpen">Requests open · optional</label><input id="evOpen" type="datetime-local"></div>
@@ -279,6 +295,15 @@
         </div>
       </div>
       <ul class="list" id="eventList"></ul>
+      <details class="panel" id="defaultsPanel">
+        <summary>💃 Default timeline for new events</summary>
+        <p class="muted">Untick moments your couples rarely do; new events start with them as “Not doing this” (couples can still turn them back on). Add items every wedding has, like Dinner or Toasts. Events you've already made don't change.</p>
+        <form id="defaultsForm">
+          <div class="defmoms" id="defMoments"></div>
+          <div class="field" style="margin-top:10px"><label for="defCustom">Also add to every new timeline (comma-separated)</label><input id="defCustom" maxlength="400" placeholder="e.g. Dinner, Toasts, Cocktail hour" autocomplete="off"></div>
+          <button class="btn" style="min-height:48px;margin-top:10px">Save default timeline</button>
+        </form>
+      </details>
     </section>
 
     <section id="tab-library" hidden>

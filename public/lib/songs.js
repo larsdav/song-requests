@@ -266,6 +266,18 @@ export function checkGuestName(raw) {
   return { name };
 }
 
+// Notes to the DJ (and songs typed for "ask the DJ"): song titles and party talk can swear, so only slurs,
+// sexual insults and links are refused. Checked word by word, so "Scunthorpe"-style words pass.
+const NOTE_BAD = /^(nigg\w*|fags?|faggots?|retards?|retarded|kikes?|spics?|chinks?|trann(y|ies)|cunts?|whores?|sluts?|kys)$/; // whole words ("spicy" is fine)
+export function checkNote(raw) {
+  const note = clean(raw);
+  if (!note) return { note: '' };
+  if (/https?:|www\.|\b[a-z0-9-]+\.(com|net|org|io|ly|gg)\b/i.test(note)) return { error: 'Please leave links out of notes.' };
+  const n = norm(note);
+  if (n.split(' ').some((w) => NOTE_BAD.test(w)) || /\bkill (your ?self|urself)\b/.test(n)) return { error: 'Please keep it friendly. The DJ sees every note.' };
+  return { note };
+}
+
 // Track facts "bpm|key|year|genre|seconds" -> genre text ('' if none).
 export const genreOf = (info) => String(info || '').split('|')[3] || '';
 // A genre rule ("country") blocks every genre whose words contain the rule's words in order

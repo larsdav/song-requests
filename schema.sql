@@ -1,7 +1,7 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v9
+-- Song Requests schema (Cloudflare D1 / SQLite) — v10
 -- Fresh install: run this file. Upgrading: run the migrations/ files after the version you have
 -- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4, 0006_lighter_polling from v5,
--- 0007_played from v6, 0008_planning from v7/v8).
+-- 0007_played from v6, 0008_planning from v7/v8, 0009_guest_limits from v9).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
 CREATE TABLE IF NOT EXISTS events (
@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS events (
   plan_edited_at INTEGER NOT NULL DEFAULT 0,    -- last change the couple made (ms)
   plan_seen_at INTEGER NOT NULL DEFAULT 0,      -- last time the planning link was opened (ms, at most every 10 min)
   plan_mailed_at INTEGER NOT NULL DEFAULT 0,    -- couple changes up to here are in a daily email to the DJ
-  clean_only INTEGER NOT NULL DEFAULT 0         -- 1 = guests can't find songs the library only has in explicit versions
+  clean_only INTEGER NOT NULL DEFAULT 0,        -- 1 = guests can't find songs the library only has in explicit versions
+  guest_cap INTEGER NOT NULL DEFAULT 0          -- songs one phone can have waiting in the queue at once (0 = no limit)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 
@@ -136,6 +137,15 @@ CREATE TABLE IF NOT EXISTS song_asks (
   PRIMARY KEY (event_id, ask_key, device)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_asks_device_time ON song_asks(device, created_at);
+
+-- Phones the DJ blocked for one event (spam or abuse): their requests and asks were removed, new ones are refused.
+CREATE TABLE IF NOT EXISTS blocked_devices (
+  event_id INTEGER NOT NULL,
+  device TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (event_id, device)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,

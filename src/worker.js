@@ -1,6 +1,6 @@
 // Song Requests — Cloudflare Worker (D1 + inlined static assets), multi-event.
 import { ASSETS } from './assets.gen.js';
-import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, NAME_MAX, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS, explicitOnly, isExplicitVersion, pathOf, secondsOf, PLAN_LIMITS } from '../public/lib/songs.js';
+import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, NAME_MAX, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS, explicitOnly, isExplicitVersion, pathOf, secondsOf, PLAN_LIMITS, checkNote } from '../public/lib/songs.js';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
@@ -12,6 +12,10 @@ const LOCAL_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/; // a moment's time on the couple's timeline, 24 h "18:30"
 const PLAN_MAX_ITEMS = 150;
 const MUST_LIMIT_DEFAULT = 25;
+// Songs one phone can have waiting in the queue at once (requests it started + open asks). New events get 3;
+// events from before this setting have 0 (no limit) until the DJ sets it.
+const GUEST_CAP_DEFAULT = 3;
+const GUEST_CAP_MAX = 20;
 const HASHTAG_RE = /^#[\p{L}\p{N}_]{1,40}$/u;
 const WELCOME_MAX = 140;
 const LIB_CHUNK_MAX = 2500;
@@ -116,6 +120,7 @@ const publicEvent = (e) => {
     // 'off' = the couple (or DJ) turned guest requests off. Names, notes and rules never go out here.
     requests_off: e.guest_requests === 'off', rules_rev: Number(e.rules_rev || 0),
     clean: !!e.clean_only, // guests' search hides songs the library only has in explicit versions (/api/explicit)
+    guest_cap: Number(e.guest_cap || 0), // songs one phone can have waiting at once (0 = no limit)
   };
 };
 const guestMode = (e) => (GUEST_REQUESTS[e.guest_requests] ? e.guest_requests : 'free');
@@ -129,7 +134,12 @@ const planLocked = (e) => !!e.plan_lock && todayISO() > e.plan_lock;
 // rendered with textContent, never as HTML.
 function parseExtras(b, cur) {
   const out = { display_name: cur.display_name || '', welcome: cur.welcome || '', hashtag: cur.hashtag || '', must_limit: mustLimit(cur), guest_requests: guestMode(cur),
-    plan_lock: cur.plan_lock || '', clean_only: cur.clean_only ? 1 : 0 };
+    plan_lock: cur.plan_lock || '', clean_only: cur.clean_only ? 1 : 0, guest_cap: cur.guest_cap === undefined ? GUEST_CAP_DEFAULT : Number(cur.guest_cap || 0) };
+  if (b.guest_cap !== undefined && b.guest_cap !== '') {
+    const n = Number(b.guest_cap);
+    if (!Number.isInteger(n) || n < 0 || n > GUEST_CAP_MAX) return { error: `Songs per guest: 0 (no limit) to ${GUEST_CAP_MAX}` };
+    out.guest_cap = n;
+  }
   if (b.plan_lock !== undefined) {
     const v = String(b.plan_lock || '');
     if (v && !validDate(v)) return { error: 'Planning deadline must be a date' };
@@ -422,7 +432,9 @@ async function vote(request, env, ctx, slug) {
   if (!body) return json({ error: 'Bad JSON' }, 400);
   const key = String(body.key || '');
   const device = String(body.device || '');
-  const note = cleanNote(body.note || '');
+  const nc = checkNote(body.note || '');
+  if (nc.error) return json({ error: nc.error, badNote: true }, 400);
+  const note = cleanNote(nc.note);
   if (!KEY_RE.test(key)) return json({ error: 'Bad song' }, 400);
   if (!DEVICE_RE.test(device)) return json({ error: 'Bad device id' }, 400);
   const who = checkGuestName(body.name);
@@ -455,18 +467,24 @@ async function vote(request, env, ctx, slug) {
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ?').bind(ip, since, ev.id),
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ? AND song_key = ?').bind(ip, now - RATE_IP_SONG_WINDOW_MS, ev.id, key),
   ];
-  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR]] = await Promise.all([findSong(db, meta, key), db.batch([
+  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR, blockR, capR]] = await Promise.all([findSong(db, meta, key), db.batch([
     db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     mineQ(),
     db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     ...rateQ(),
     db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
+    blockedQ(db, ev.id, device),
+    waitingQ(db, ev.id, device),
   ])]);
+  if (blockR.results.length) return json({ error: BLOCKED_MSG, blocked: true }, 403);
   if (!song) return json({ error: 'Song not found in the library' }, 404);
   if (dnpR.results.length || ruleFor(rulesR.results, song.vs)) return json({ error: "Sorry, the DJ isn't taking requests for that one tonight." }, 403);
   if (ev.clean_only && explicitOnly(song.vs) && !reqR.results.length) return json({ error: "Tonight's a clean night, and the DJ only has an explicit version of that one. Try another song!", clean: true }, 403);
   if (mineR.results.length) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
   const req = reqR.results[0];
+  const cap = Number(ev.guest_cap || 0);
+  // Upvotes are always fine; a new song counts toward this phone's "waiting" limit.
+  if (!req && cap && capR.results[0].n >= cap) return json({ error: capMsg(cap), limit: 'cap' }, 409);
   if (req && req.status !== 'queue') {
     const msg = { playing: "That one's playing right now! 🎶", played: 'The DJ already played this one!' }[req.status] || 'The DJ passed on this one — try another song.';
     return json({ error: msg, status: req.status }, 409);
@@ -508,6 +526,58 @@ async function vote(request, env, ctx, slug) {
   return json({ ok: true, created: res[1].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist }, noted: !!note });
 }
 
+// ---------- guest limits: songs waiting per phone, blocked phones ----------
+const BLOCKED_MSG = "The DJ isn't taking requests from this phone tonight.";
+const capMsg = (cap) => `You have ${cap} song${cap === 1 ? '' : 's'} waiting already. Once one plays you can add another, and you can still upvote!`;
+const blockedQ = (db, eventId, device) => db.prepare('SELECT 1 FROM blocked_devices WHERE event_id = ? AND device = ?').bind(eventId, device);
+// Songs this phone has waiting: queued requests it started (first vote) plus its open asks.
+const waitingQ = (db, eventId, device) => db.prepare(`SELECT
+    (SELECT COUNT(*) FROM requests r WHERE r.event_id = ?1 AND r.status = 'queue'
+       AND (SELECT v.device FROM votes v WHERE v.event_id = r.event_id AND v.song_key = r.song_key ORDER BY v.created_at, v.device LIMIT 1) = ?2)
+  + (SELECT COUNT(*) FROM song_asks WHERE event_id = ?1 AND device = ?2 AND status IN ('new', 'ok')) AS n`).bind(eventId, device);
+// The DJ blocks the guest who started a request or ask: their votes and asks for this event go (requests nobody
+// else voted for drop out of the queue) and new ones from that phone are refused. Hand-added requests can't be blocked.
+async function djBlock(request, env, ev) {
+  const b = await readJSON(request);
+  if (!b) return json({ error: 'Bad JSON' }, 400);
+  const db = env.DB;
+  if (b.unblock) {
+    const r = await db.batch([db.prepare('DELETE FROM blocked_devices WHERE event_id = ? AND device = ?').bind(ev.id, String(b.unblock)), bumpRev(db, ev.id)]);
+    if (!r[0].meta.changes) return json({ error: 'Not blocked' }, 404);
+    return json({ ok: true });
+  }
+  const key = String(b.key || '');
+  if (!ITEM_RE.test(key)) return json({ error: 'Bad song' }, 400);
+  const who = await (key.startsWith('f')
+    ? db.prepare('SELECT device, name FROM song_asks WHERE event_id = ? AND ask_key = ? ORDER BY created_at, device LIMIT 1').bind(ev.id, key)
+    : db.prepare('SELECT device, name FROM votes WHERE event_id = ? AND song_key = ? ORDER BY created_at, device LIMIT 1').bind(ev.id, key)).first();
+  if (!who) return json({ error: 'No such request' }, 404);
+  if (who.device.startsWith('dj-')) return json({ error: 'You added that one yourself. Use Skip instead.' }, 400);
+  const now = Date.now();
+  const [, votes, asks] = await db.batch([
+    db.prepare('INSERT OR IGNORE INTO blocked_devices (event_id, device, name, created_at) VALUES (?, ?, ?, ?)').bind(ev.id, who.device, who.name || '', now),
+    db.prepare('DELETE FROM votes WHERE event_id = ? AND device = ?').bind(ev.id, who.device),
+    db.prepare('DELETE FROM song_asks WHERE event_id = ? AND device = ?').bind(ev.id, who.device),
+    db.prepare('UPDATE requests SET votes = (SELECT COUNT(*) FROM votes v WHERE v.event_id = requests.event_id AND v.song_key = requests.song_key) WHERE event_id = ?').bind(ev.id),
+    db.prepare(`DELETE FROM requests WHERE event_id = ? AND status = 'queue' AND votes = 0`).bind(ev.id),
+    bumpRev(db, ev.id),
+  ]);
+  await purgeEvent(request.url, ev.slug);
+  return json({ ok: true, name: who.name || '', votes: votes.meta.changes, asks: asks.meta.changes });
+}
+// End of the night: pause requests and answer everything still waiting with "Not tonight", so guests aren't
+// left watching "Queued · #14". The song playing now is left alone. Undo per song in the Done tab.
+async function djWrap(request, env, ev) {
+  const db = env.DB, now = Date.now();
+  const [reqs, asks] = await db.batch([
+    db.prepare(`UPDATE requests SET status = 'skipped', updated_at = ? WHERE event_id = ? AND status = 'queue'`).bind(now, ev.id),
+    db.prepare(`UPDATE song_asks SET status = 'no', updated_at = ? WHERE event_id = ? AND status IN ('new', 'ok')`).bind(now, ev.id),
+    db.prepare('UPDATE events SET paused = 1, updated_at = ?, rev = rev + 1 WHERE id = ?').bind(now, ev.id),
+  ]);
+  await purgeEvent(request.url, ev.slug);
+  return json({ ok: true, requests: reqs.meta.changes, asks: asks.meta.changes });
+}
+
 // ---------- guests: ask for a song that isn't in the library ----------
 // The guest types a title (and artist). It goes to the DJ only, as "asked for, not in library"; the DJ answers
 // 👍 Will play / ✓ Played / ✕ Pass, and the guest's "Your requests" shows that answer. One row per phone.
@@ -523,7 +593,10 @@ async function guestAsk(request, env, ctx, slug) {
   if (!DEVICE_RE.test(device)) return json({ error: 'Bad device id' }, 400);
   const who = checkGuestName(b.name);
   if (who.error) return json({ error: who.error, needName: true }, 400);
-  const title = cleanNote(b.title || '').trim().slice(0, 120), artist = cleanNote(b.artist || '').trim().slice(0, 120), note = cleanNote(b.note || '');
+  const title = cleanNote(b.title || '').trim().slice(0, 120), artist = cleanNote(b.artist || '').trim().slice(0, 120);
+  const bad = [checkNote(title), checkNote(artist), checkNote(b.note || '')].find((x) => x.error);
+  if (bad) return json({ error: bad.error, badNote: true }, 400);
+  const note = cleanNote(b.note || '');
   if (title.length < 2) return json({ error: 'Type the song title' }, 400);
   const db = env.DB;
   const ev = await db.prepare('SELECT * FROM events WHERE slug = ?').bind(slug).first();
@@ -539,16 +612,20 @@ async function guestAsk(request, env, ctx, slug) {
   if (lib) return json({ error: `Good news: “${lib.title}” is in the library!`, inLibrary: true, song: { key: lib.key, title: lib.title, artist: lib.artist } }, 409);
   const key = 'f' + gkey;
   const now = Date.now(), ip = request.headers.get('cf-connecting-ip') || '';
-  const [rules, mine, rateD, rateI, distinct, cur] = await db.batch([
+  const [rules, mine, rateD, rateI, distinct, cur, blockR, capR] = await db.batch([
     db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
     db.prepare('SELECT 1 FROM song_asks WHERE event_id = ? AND ask_key = ? AND device = ?').bind(ev.id, key, device),
     db.prepare('SELECT COUNT(*) AS n FROM song_asks WHERE device = ? AND created_at > ?').bind(device, now - ASK_WINDOW_MS),
     db.prepare('SELECT COUNT(*) AS n FROM song_asks WHERE event_id = ? AND ip = ? AND created_at > ?').bind(ev.id, ip, now - ASK_WINDOW_MS),
     db.prepare('SELECT COUNT(DISTINCT ask_key) AS n FROM song_asks WHERE event_id = ?').bind(ev.id),
     db.prepare('SELECT status FROM song_asks WHERE event_id = ? AND ask_key = ? LIMIT 1').bind(ev.id, key),
+    blockedQ(db, ev.id, device),
+    waitingQ(db, ev.id, device),
   ]);
+  if (blockR.results.length) return json({ error: BLOCKED_MSG, blocked: true }, 403);
   if (ruleFor(rules.results, [{ title, artist }])) return json({ error: "Sorry, the DJ isn't taking requests for that one tonight." }, 403);
   if (mine.results.length) return json({ ok: false, duplicate: true, error: 'You already asked for this one. The DJ has it!' }, 409);
+  if (Number(ev.guest_cap || 0) && capR.results[0].n >= Number(ev.guest_cap)) return json({ error: capMsg(Number(ev.guest_cap)), limit: 'cap' }, 409);
   if (rateD.results[0].n >= ASK_DEVICE_MAX) return json({ error: 'Whoa, slow down! Try again in a few minutes.', limit: 'device' }, 429, { 'retry-after': '600' });
   if (ip && rateI.results[0].n >= ASK_IP_MAX) return json({ error: 'Lots of requests right now, try again in a minute.', limit: 'ip' }, 429, { 'retry-after': '60' });
   const status = cur.results[0] ? cur.results[0].status : 'new';
@@ -623,17 +700,46 @@ async function explicitKeys(request, env, ctx) {
   const out = new Response(res.body, res); out.headers.set('cache-control', 'no-cache'); return out;
 }
 
+// ---------- DJ: default timeline for new events ----------
+// meta.plan_defaults = {"hidden": [moment ids new couples start with as "Not doing this"], "custom": ["Dinner", ...]}.
+// Only new events use it; couples can still untick anything or add their own items.
+function readDefaults(meta) {
+  let d = {};
+  try { d = JSON.parse(meta.plan_defaults || '{}') || {}; } catch {}
+  return { hidden: (Array.isArray(d.hidden) ? d.hidden : []).filter((id) => MOMENT_IDS.has(id)),
+    custom: (Array.isArray(d.custom) ? d.custom : []).map((l) => clean(l).replace(/[<>]/g, '').slice(0, PLAN_LIMITS.customLabel)).filter(Boolean).slice(0, PLAN_LIMITS.custom) };
+}
+async function defaultPlanNotes(db) {
+  const d = readDefaults(await getMeta(db));
+  if (!d.hidden.length && !d.custom.length) return '';
+  const moments = {};
+  for (const id of d.hidden) moments[id] = { ...EMPTY_MOMENT, skip: 1 };
+  return planJSON({ moments, other: '', order: [], custom: d.custom.map((label, i) => ({ id: 'c' + (i + 1), label })), intros: [] });
+}
+
 // ---------- DJ: events ----------
+// How far each couple has got, for the Events list: list sizes, timeline moments filled, introductions.
+function planProgress(e, lists) {
+  const plan = readPlan(e);
+  const ms = momentList(plan).filter((m) => !m.skip);
+  const l = lists.get(e.id) || {};
+  return { must: l.must || 0, nice: l.nice || 0, dnp: l.dnp || 0, moments_done: ms.filter((m) => m.title || m.note || m.choice).length, moments_total: ms.length, intros: plan.intros.length };
+}
 async function djEvents(env) {
   const db = env.DB;
-  const [evs, counts] = await db.batch([
+  const [evs, counts, listsR, dnpR] = await db.batch([
     db.prepare('SELECT * FROM events ORDER BY event_date DESC, id DESC'),
     db.prepare(`SELECT event_id, SUM(status = 'queue') AS queued, COUNT(*) AS total FROM requests GROUP BY event_id`),
+    db.prepare('SELECT event_id, list, COUNT(*) AS n FROM must_play GROUP BY event_id, list'),
+    db.prepare('SELECT event_id, COUNT(*) AS n FROM do_not_play GROUP BY event_id'),
   ]);
   const c = new Map(counts.results.map((r) => [r.event_id, r]));
+  const lists = new Map();
+  for (const r of listsR.results) { const x = lists.get(r.event_id) || {}; x[r.list === 'nice' ? 'nice' : 'must'] = r.n; lists.set(r.event_id, x); }
+  for (const r of dnpR.results) { const x = lists.get(r.event_id) || {}; x.dnp = r.n; lists.set(r.event_id, x); }
   const active = await activeEvent(db);
   return {
-    events: evs.results.map((e) => ({ ...djEvent(e), queued: c.get(e.id)?.queued || 0, total: c.get(e.id)?.total || 0 })),
+    events: evs.results.map((e) => ({ ...djEvent(e), queued: c.get(e.id)?.queued || 0, total: c.get(e.id)?.total || 0, progress: planProgress(e, lists) })),
     defaultId: active ? active.id : (evs.results.find((e) => e.status === 'active') || evs.results[0] || {}).id || null,
     today: todayISO(),
   };
@@ -662,9 +768,10 @@ async function createEvent(request, env) {
   if (!SLUG_RE.test(slug)) return json({ error: 'Link name: lowercase letters, numbers and dashes only' }, 400);
   slug = await uniqueSlug(env.DB, slug);
   const now = Date.now();
-  const r = await env.DB.prepare(`INSERT INTO events (slug, name, event_date, theme_color, status, paused, created_at, updated_at, open_local, close_local, plan_token, display_name, welcome, hashtag, must_limit, guest_requests, guest_requests_by, plan_lock, clean_only)
-                                  VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
-    .bind(slug, name, date, color, now, now, w.open, w.close, newToken(), x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests, b.guest_requests ? 'dj' : '', x.plan_lock, x.clean_only).first();
+  const r = await env.DB.prepare(`INSERT INTO events (slug, name, event_date, theme_color, status, paused, created_at, updated_at, open_local, close_local, plan_token, display_name, welcome, hashtag, must_limit, guest_requests, guest_requests_by, plan_lock, clean_only, guest_cap, plan_notes)
+                                  VALUES (?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+    .bind(slug, name, date, color, now, now, w.open, w.close, newToken(), x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests, b.guest_requests ? 'dj' : '', x.plan_lock, x.clean_only, x.guest_cap,
+      await defaultPlanNotes(env.DB)).first();
   return json({ ok: true, event: djEvent(r) });
 }
 
@@ -688,11 +795,11 @@ async function updateEvent(request, env, ev) {
     next.slug = s;
   }
   const r = await env.DB.prepare(`UPDATE events SET name = ?, event_date = ?, theme_color = ?, status = ?, paused = ?, slug = ?, open_local = ?, close_local = ?,
-                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, plan_lock = ?, clean_only = ?, updated_at = ?, rev = rev + 1
+                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, plan_lock = ?, clean_only = ?, guest_cap = ?, updated_at = ?, rev = rev + 1
                                   WHERE id = ? RETURNING *`)
     .bind(next.name, next.event_date, next.theme_color, next.status, next.paused, next.slug, w.open, w.close,
       x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests,
-      x.guest_requests !== guestMode(ev) ? 'dj' : ev.guest_requests_by || '', x.plan_lock, x.clean_only, Date.now(), ev.id).first();
+      x.guest_requests !== guestMode(ev) ? 'dj' : ev.guest_requests_by || '', x.plan_lock, x.clean_only, x.guest_cap, Date.now(), ev.id).first();
   await purgeEvent(request.url, ev.slug);
   if (next.slug !== ev.slug) await purgeEvent(request.url, next.slug);
   return json({ ok: true, event: djEvent(r) });
@@ -716,8 +823,9 @@ async function djRequests(env, ev) {
     g.names.push(v.name || '');
     if (v.note) g.notes.push({ note: v.note, at: v.created_at, name: v.name || '' });
   }
-  const [info, asks] = await Promise.all([libInfo(db, reqs.results.map((r) => r.key)), djAsks(env, ev)]);
-  return { event: djEvent(ev), rev: Number(ev.rev || 0), asks, requests: reqs.results.map((r) => {
+  const [info, asks, blocked] = await Promise.all([libInfo(db, reqs.results.map((r) => r.key)), djAsks(env, ev),
+    db.prepare('SELECT device, name, created_at FROM blocked_devices WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id).all().then((r) => r.results)]);
+  return { event: djEvent(ev), rev: Number(ev.rev || 0), asks, blocked, requests: reqs.results.map((r) => {
     const g = byKey.get(r.key) || { names: [], notes: [] };
     return { ...r, by: g.names[0] || '', voters: g.names.slice(1), notes: g.notes, info: info.get(r.key) || [] };
   }) };
@@ -1917,13 +2025,24 @@ async function djApi(request, env, ctx, p, m) {
     try { await sendMail(env, '[Test] ' + mail.subject, mail.text, mail.html); } catch (err) { console.error('email test', err); return json({ error: `Email failed: ${err.message}` }, 502); }
     return json({ ok: true, to: env.MAIL_TO, events: sections.length });
   }
+  if (p === '/api/dj/settings' && m === 'GET') {
+    const meta = await getMeta(env.DB);
+    return json({ music_root: meta.music_root || '', plan_defaults: readDefaults(meta), moments: MOMENTS.map((x) => ({ id: x.id, label: x.label })) });
+  }
   if (p === '/api/dj/settings' && m === 'POST') {
-    // Music folder that relative file locations are joined to in playlist exports, e.g. /Users/me/Music or D:\\Music.
+    // music_root: folder that relative file locations are joined to in playlist exports, e.g. /Users/me/Music or D:\\Music.
+    // plan_defaults: { hidden: [moment ids], custom: [labels] } for new events' timelines.
     const b = await readJSON(request);
-    if (!b || typeof b.music_root !== 'string') return json({ error: 'Bad settings' }, 400);
-    const root = b.music_root.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 300);
-    await setMeta(env.DB, { music_root: root });
-    return json({ ok: true, music_root: root });
+    if (!b || (typeof b.music_root !== 'string' && !b.plan_defaults)) return json({ error: 'Bad settings' }, 400);
+    const out = {};
+    if (typeof b.music_root === 'string') out.music_root = b.music_root.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 300);
+    if (b.plan_defaults && typeof b.plan_defaults === 'object') {
+      const d = readDefaults({ plan_defaults: JSON.stringify(b.plan_defaults) });
+      out.plan_defaults = JSON.stringify(d);
+    }
+    await setMeta(env.DB, out);
+    const meta = await getMeta(env.DB);
+    return json({ ok: true, music_root: meta.music_root || '', plan_defaults: readDefaults(meta) });
   }
   if (p === '/api/dj/library/begin' && m === 'POST') return libraryBegin(env);
   if (p === '/api/dj/library/chunk' && m === 'POST') return libraryChunk(request, env);
@@ -1970,6 +2089,8 @@ async function djEventWrite(request, env, ev, sub, m) {
   if (sub === '/plan-token') return regenPlanToken(request, env, ev);
   if (sub === '/plan') return djPlan(request, env, ev);
   if (sub === '/ask') return djAskAction(request, env, ev);
+  if (sub === '/block') return djBlock(request, env, ev);
+  if (sub === '/wrap') return djWrap(request, env, ev);
   return json({ error: 'Not found' }, 404);
 }
 

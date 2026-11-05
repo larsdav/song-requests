@@ -243,6 +243,9 @@ import { createLive } from '/lib/live.js';
     $('mineSec').hidden = !items.length;
     $('mineCount').textContent = String(items.length);
     $('mineHint').hidden = !items.some((x) => x.st === 'queue');
+    const cap = (event && event.guest_cap) || 0;
+    $('capHint').hidden = !cap || !items.some((x) => x.st === 'queue' || x.st === 'asked');
+    $('capHint').textContent = `🎟️ You can have ${cap} song${cap === 1 ? '' : 's'} of your own waiting at a time. Upvotes don't count, so vote away!`;
     $('mine').innerHTML = items.map((x) => `<li class="item" data-status="${x.st}"><div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div>
       <span class="badge ${x.st}">${x.ask || (x.st === 'queue' ? `Queued · #${x.rank}` : BADGE[x.st])}</span></li>`).join('');
     // One of this guest's songs started playing: full-screen alert + fanfare + buzz (once per song). A song
@@ -365,6 +368,9 @@ import { createLive } from '/lib/live.js';
         if (!maybeTip(data.song.title)) toast(data.created ? `🎉 Requested “${data.song.title}”` : `▲ Upvoted “${data.song.title}”`);
       } else if (data.needName) {
         toast(data.error, true); askName();
+      } else if (data.badNote) {
+        // Note refused: reopen the sheet with what they typed so they can fix it.
+        toast(data.error, true); openRequestSheet(key); $('note').value = note || ''; $('noteCount').textContent = String(($('note').value).length);
       } else {
         if (data.duplicate) markVoted(key);
         toast(data.error || 'Something went wrong', !data.duplicate);

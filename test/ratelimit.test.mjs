@@ -46,7 +46,7 @@ before(async () => {
 after(async () => { if (mf) await mf.dispose(); });
 
 async function newEvent(name) {
-  const r = await req('/api/dj/events', { method: 'POST', body: { name, date: '2099-06-01' }, dj: true });
+  const r = await req('/api/dj/events', { method: 'POST', body: { name, date: '2099-06-01', guest_cap: 0 }, dj: true });
   assert.equal(r.status, 200, JSON.stringify(r.j));
   return r.j.event;
 }
