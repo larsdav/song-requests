@@ -155,7 +155,7 @@ data/sample-songs.txt       SAMPLE library
 ```
 
 ## Continuous integration
-`.github/workflows/test.yml` runs `npm ci && npm test` on every push and pull request. Deploys stay manual. `package.json` pins `miniflare` 4 for the tests (wrangler 4.151 bundles the Miniflare 5 beta, whose options changed) and overrides `undici` / `sharp` to patched versions (dev tools only; nothing ships in the Worker).
+`.github/workflows/test.yml` runs `npm ci && npm test` on every push and pull request. **Every push to `main` deploys** through Cloudflare Workers Builds (`npm run build`, then `npx wrangler deploy`); the tests run in GitHub Actions, not in that build, so check the run is green. `package.json` pins `miniflare` 4 for the tests (wrangler 4.151 bundles the Miniflare 5 beta, whose options changed) and overrides `undici` / `sharp` to patched versions (dev tools only; nothing ships in the Worker).
 
 ## Known limits
 - The Venmo link opens the profile; Venmo links can't prefill an amount.

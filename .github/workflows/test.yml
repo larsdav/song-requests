@@ -1,5 +1,5 @@
 # Runs the test suite (unit tests + the Worker in Miniflare with a local D1) on every push and pull request.
-# Deploys stay manual (`npx wrangler deploy`), so a red run here means: fix before deploying.
+# Workers Builds deploys every push to main without running these tests, so a red run here means: fix it straight away.
 name: Tests
 on:
   push:
