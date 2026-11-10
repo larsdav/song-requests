@@ -209,7 +209,7 @@ function renderEventSel() {
     $('runLink').href = `/dj/run?event=${ev.id}`;
   }
 }
-$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; shown = { id: null, rev: null }; render(); refresh(); };
+$('eventSel').onchange = (e) => { eventId = Number(e.target.value); sessionStorage.setItem('sr_dj_event', String(eventId)); renderEventSel(); data = { requests: [] }; plan = null; shown = { id: null, rev: null }; render(); refresh(); if (!$('recapPanel').hidden) loadRecap(); };
 const planUrl = (ev) => (ev && ev.plan_token ? `${location.origin}/p/${ev.plan_token}` : '');
 // An "open in new tab" link that hides itself when there's nowhere to go (e.g. no planning token yet).
 function setOpen(a, url) { a.hidden = !url; if (url) a.href = url; else a.removeAttribute('href'); }
@@ -339,6 +339,7 @@ function render() {
   $('blockList').innerHTML = blocked.map((b) => `<span class="rulechip">🚫 ${esc(b.name || 'a guest')} <small>${esc(ago(b.created_at))}</small><button type="button" data-unblock="${esc(b.device)}" data-name="${esc(b.name || 'this guest')}">Unblock</button></span>`).join('');
   const waiting = queue.length + (data.asks || []).filter((a) => a.status === 'new' || a.status === 'ok').length;
   $('wrapBox').hidden = !(tab === 'queue' && ev && ev.status === 'active' && waiting);
+  $('unwrapBox').hidden = !(tab === 'queue' && ev && ev.status === 'active' && data.wrapped_at);
   if (tab !== 'queue' && tab !== 'done') return;
   const rows = tab === 'queue' ? queue : done;
   if (!ev) { $('list').innerHTML = '<li class="empty">No events yet — create one in the Events tab.</li>'; return; }
@@ -509,6 +510,51 @@ $('addResults').addEventListener('click', async (e) => {
   } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
 });
 
+$('unwrapBtn').onclick = async () => {
+  const ev = current(); if (!ev) return;
+  $('unwrapBtn').disabled = true;
+  try {
+    const j = await api(`/api/dj/events/${ev.id}/wrap`, { method: 'POST', body: JSON.stringify({ undo: true }) });
+    const n = j.requests + j.asks;
+    toast(`↩️ Wrap-up undone: ${n} song${n === 1 ? '' : 's'} back in the queue${j.paused ? ' (requests still paused, as before)' : ', requests open'}`);
+    await loadEvents();
+  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  $('unwrapBtn').disabled = false;
+  refresh();
+};
+// ---------- recap: the night in numbers ----------
+const clockOf = (ms) => (ms ? new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' }) : '');
+function renderRecap(r) {
+  const stat = (n, label) => `<div style="flex:1 1 110px;min-width:110px;border:1px solid var(--line);border-radius:12px;padding:10px 12px"><div style="font-size:26px;font-weight:800">${esc(String(n))}</div><div class="muted" style="font-size:13px">${esc(label)}</div></div>`;
+  const max = Math.max(1, ...r.hours.map((h) => h.n));
+  const DONE = { played: '✓ played', playing: '▶ playing', skipped: '✕ passed', queue: 'waiting' };
+  $('recapName').textContent = `· ${r.event.name}`;
+  if (!r.votes && !r.asks.total && !r.hand_added) { $('recapBody').innerHTML = '<p class="muted" style="margin:0">No requests yet. The numbers fill in as guests request songs.</p>'; return; }
+  $('recapBody').innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;gap:8px">
+      ${stat(r.guests, r.guests === 1 ? 'guest took part' : 'guests took part')}
+      ${stat(r.votes, 'requests and upvotes')}
+      ${stat(r.songs.total, 'different songs')}
+      ${stat(`${r.songs.played}/${r.songs.total}`, 'requested songs played')}
+      ${r.asks.total ? stat(`${r.asks.played}/${r.asks.total}`, 'asked-for songs found and played') : ''}
+      ${r.must.total ? stat(`${r.must.played}/${r.must.total}`, 'Must Play songs played') : ''}
+      ${r.nice.total ? stat(`${r.nice.played}/${r.nice.total}`, 'Nice to Play songs played') : ''}
+    </div>
+    <p class="muted" style="margin:10px 0 0">${r.first_at ? `First request ${esc(clockOf(r.first_at))}, last ${esc(clockOf(r.last_at))}.` : ''}${r.busiest ? ` Busiest hour: ${esc(r.busiest.label)} (${r.busiest.n}).` : ''}${r.hand_added ? ` ${r.hand_added} added by you at the booth.` : ''}${r.songs.waiting ? ` ${r.songs.waiting} still waiting.` : ''}${r.blocked ? ` ${r.blocked} guest${r.blocked === 1 ? '' : 's'} blocked.` : ''}</p>
+    ${r.hours.length > 1 ? `<h4 style="margin:14px 0 6px">Requests by hour</h4>${r.hours.map((h) => `<div style="display:flex;align-items:center;gap:8px;margin:3px 0;font-size:14px"><span style="width:86px;flex:none" class="muted">${esc(h.label)}</span><span style="height:12px;border-radius:6px;background:var(--gold);width:${Math.max(2, Math.round((h.n / max) * 60))}%"></span><span>${h.n}</span></div>`).join('')}` : ''}
+    ${r.top.length ? `<h4 style="margin:14px 0 6px">Most wanted</h4><ol style="margin:0;padding-left:22px">${r.top.map((t) => `<li style="margin:2px 0">${esc(t.title)}${t.artist ? ` <span class="muted">— ${esc(t.artist)}</span>` : ''} <span class="muted">· ${t.votes} vote${t.votes === 1 ? '' : 's'} · ${esc(DONE[t.status] || t.status)}</span></li>`).join('')}</ol>` : ''}`;
+}
+async function loadRecap() {
+  const ev = current(); if (!ev) return;
+  try { renderRecap(await api(`/api/dj/events/${ev.id}/recap`)); }
+  catch (err) { if (err.message !== 'unauthorized') $('recapBody').textContent = err.message; }
+}
+$('recapBtn').onclick = () => {
+  const open = $('recapPanel').hidden;
+  $('recapPanel').hidden = !open;
+  $('recapBtn').setAttribute('aria-expanded', String(open));
+  if (open) { $('recapBody').innerHTML = '<p class="muted" style="margin:0">Counting…</p>'; loadRecap(); }
+};
 $('pause').onchange = async (e) => {
   try { await api(`/api/dj/events/${eventId}`, { method: 'PATCH', body: JSON.stringify({ paused: e.target.checked }) }); toast(e.target.checked ? 'Requests paused' : 'Requests open'); await loadEvents(); }
   catch (err) { toast(err.message, true); }

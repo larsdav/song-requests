@@ -571,15 +571,76 @@ async function djBlock(request, env, ev) {
 }
 // End of the night: pause requests and answer everything still waiting with "Not tonight", so guests aren't
 // left watching "Queued · #14". The song playing now is left alone. Undo per song in the Done tab.
+// The whole wrap can be taken back ({ undo: true }): meta "wrap:<event id>" remembers when it happened, which asks
+// were already 👍, and whether requests were paused before. Only rows the wrap itself changed (same timestamp, still
+// "Not tonight") go back, so anything the DJ touched since stays as it is.
+const wrapKey = (ev) => `wrap:${ev.id}`;
+async function wrapInfo(db, ev) {
+  const r = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(wrapKey(ev)).first();
+  try { const w = r && JSON.parse(r.value); return w && Number.isFinite(w.at) ? w : null; } catch { return null; }
+}
+async function djUnwrap(request, env, ev) {
+  const db = env.DB, w = await wrapInfo(db, ev);
+  if (!w) return json({ error: 'There is no wrap-up to undo.' }, 404);
+  const now = Date.now(), ok = JSON.stringify(Array.isArray(w.ok) ? w.ok : []);
+  const [reqs, asksOk, asksNew] = await db.batch([
+    // a song blocked since (Do Not Play) stays out of the queue
+    db.prepare(`UPDATE requests SET status = 'queue', updated_at = ?1 WHERE event_id = ?2 AND status = 'skipped' AND updated_at = ?3
+                AND song_key NOT IN (SELECT song_key FROM do_not_play WHERE event_id = ?2)`).bind(now, ev.id, w.at),
+    db.prepare(`UPDATE song_asks SET status = 'ok', updated_at = ?1 WHERE event_id = ?2 AND status = 'no' AND updated_at = ?3 AND ask_key IN (SELECT value FROM json_each(?4))`).bind(now, ev.id, w.at, ok),
+    db.prepare(`UPDATE song_asks SET status = 'new', updated_at = ?1 WHERE event_id = ?2 AND status = 'no' AND updated_at = ?3`).bind(now, ev.id, w.at),
+    db.prepare('UPDATE events SET paused = ?, updated_at = ?, rev = rev + 1 WHERE id = ?').bind(w.paused ? 1 : 0, now, ev.id),
+    db.prepare('DELETE FROM meta WHERE key = ?').bind(wrapKey(ev)),
+  ]);
+  await purgeEvent(request.url, ev.slug);
+  return json({ ok: true, undone: true, requests: reqs.meta.changes, asks: asksOk.meta.changes + asksNew.meta.changes, paused: !!w.paused });
+}
 async function djWrap(request, env, ev) {
+  const b = (await readJSON(request)) || {};
+  if (b.undo) return djUnwrap(request, env, ev);
   const db = env.DB, now = Date.now();
+  const okAsks = (await db.prepare(`SELECT DISTINCT ask_key FROM song_asks WHERE event_id = ? AND status = 'ok'`).bind(ev.id).all()).results.map((r) => r.ask_key);
+  await setMeta(db, { [wrapKey(ev)]: JSON.stringify({ at: now, ok: okAsks, paused: ev.paused ? 1 : 0 }) });
   const [reqs, asks] = await db.batch([
     db.prepare(`UPDATE requests SET status = 'skipped', updated_at = ? WHERE event_id = ? AND status = 'queue'`).bind(now, ev.id),
     db.prepare(`UPDATE song_asks SET status = 'no', updated_at = ? WHERE event_id = ? AND status IN ('new', 'ok')`).bind(now, ev.id),
     db.prepare('UPDATE events SET paused = 1, updated_at = ?, rev = rev + 1 WHERE id = ?').bind(now, ev.id),
   ]);
   await purgeEvent(request.url, ev.slug);
-  return json({ ok: true, requests: reqs.meta.changes, asks: asks.meta.changes });
+  return json({ ok: true, requests: reqs.meta.changes, asks: asks.meta.changes, at: now });
+}
+
+// ---------- the night in numbers (DJ booth: Recap) ----------
+// Counted from what's already kept: votes (one per guest per song), requests, asks, the couple's lists. Guests are
+// counted by phone; the booth's own hand-added requests (device ids "dj-...") are counted separately.
+async function djRecap(env, ev) {
+  const db = env.DB;
+  const [votes, reqs, asks, must, blocked] = await db.batch([
+    db.prepare('SELECT device, created_at FROM votes WHERE event_id = ? ORDER BY created_at').bind(ev.id),
+    db.prepare('SELECT title, artist, status, votes FROM requests WHERE event_id = ? ORDER BY votes DESC, created_at ASC').bind(ev.id),
+    db.prepare('SELECT ask_key, device, status, created_at FROM song_asks WHERE event_id = ? ORDER BY created_at').bind(ev.id),
+    db.prepare('SELECT m.list, m.played_at, (SELECT 1 FROM requests r WHERE r.event_id = m.event_id AND r.song_key = m.item_key AND r.status IN (\'played\', \'playing\')) AS via FROM must_play m WHERE m.event_id = ?').bind(ev.id),
+    db.prepare('SELECT COUNT(*) AS n FROM blocked_devices WHERE event_id = ?').bind(ev.id),
+  ]);
+  const guestVotes = votes.results.filter((v) => !v.device.startsWith('dj-'));
+  const phones = new Set([...guestVotes.map((v) => v.device), ...asks.results.map((a) => a.device)]);
+  const count = (s) => reqs.results.filter((r) => r.status === s).length;
+  const askSongs = new Map(); for (const a of asks.results) askSongs.set(a.ask_key, a.status);
+  // activity per local hour: every guest vote and ask
+  const stamps = [...guestVotes.map((v) => v.created_at), ...asks.results.map((a) => a.created_at)].sort((x, y) => x - y);
+  const hourOf = (ms) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', hour: 'numeric' }).format(new Date(ms));
+  const hours = []; for (const t of stamps) { const label = hourOf(t); const last = hours[hours.length - 1]; if (last && last.label === label) last.n++; else hours.push({ label, n: 1 }); }
+  const list = (name) => { const xs = must.results.filter((m) => (name === 'nice') === (m.list === 'nice')); return { total: xs.length, played: xs.filter((m) => m.played_at || m.via).length }; };
+  return json({
+    event: { id: ev.id, name: ev.display_name || ev.name, date: ev.event_date },
+    guests: phones.size, votes: guestVotes.length, hand_added: votes.results.length - guestVotes.length,
+    songs: { total: reqs.results.length, played: count('played') + count('playing'), skipped: count('skipped'), waiting: count('queue') },
+    asks: { total: askSongs.size, played: [...askSongs.values()].filter((s) => s === 'played').length, passed: [...askSongs.values()].filter((s) => s === 'no').length },
+    top: reqs.results.filter((r) => r.votes > 0).slice(0, 10).map((r) => ({ title: r.title, artist: r.artist, votes: r.votes, status: r.status })),
+    hours, busiest: hours.reduce((b, h) => (!b || h.n > b.n ? h : b), null),
+    first_at: stamps[0] || 0, last_at: stamps[stamps.length - 1] || 0,
+    must: list('must'), nice: list('nice'), blocked: blocked.results[0].n, generated: Date.now(),
+  });
 }
 
 // ---------- guests: ask for a song that isn't in the library ----------
@@ -829,7 +890,8 @@ async function djRequests(env, ev) {
   }
   const [info, asks, blocked] = await Promise.all([libInfo(db, reqs.results.map((r) => r.key)), djAsks(env, ev),
     db.prepare('SELECT device, name, created_at FROM blocked_devices WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id).all().then((r) => r.results)]);
-  return { event: djEvent(ev), rev: Number(ev.rev || 0), asks, blocked, requests: reqs.results.map((r) => {
+  const wrap = await wrapInfo(db, ev);
+  return { event: djEvent(ev), rev: Number(ev.rev || 0), asks, blocked, wrapped_at: wrap ? wrap.at : 0, requests: reqs.results.map((r) => {
     const g = byKey.get(r.key) || { names: [], notes: [] };
     return { ...r, by: g.names[0] || '', voters: g.names.slice(1), notes: g.notes, info: info.get(r.key) || [] };
   }) };
@@ -1911,6 +1973,8 @@ async function autoArchive(env) {
   const r = await env.DB.prepare(`UPDATE events SET status = 'archived', rev = rev + 1 WHERE status = 'active' AND event_date < ? AND updated_at < ?`)
     .bind(todayISO(-2), Date.now() - 2 * 86400000).run();
   if (r.meta.changes) console.log(`auto-archived ${r.meta.changes} event(s)`);
+  // a wrap-up can't be undone once its event is archived: forget it
+  await env.DB.prepare(`DELETE FROM meta WHERE key LIKE 'wrap:%' AND CAST(substr(key, 6) AS INTEGER) IN (SELECT id FROM events WHERE status = 'archived')`).run();
 }
 
 // Server errors are counted in meta (err_count, err_first_at, err_last_at, err_last) and shown to the DJ in the
@@ -2087,6 +2151,7 @@ async function djApi(request, env, ctx, p, m) {
     if (sub === '/plan' && m === 'GET') return djPlan(request, env, ev);
     if (sub === '/rules' && m === 'GET') return rulesWithKeys(env, ev);
     if (sub === '/runsheet' && m === 'GET') return runSheet(env, ev);
+    if (sub === '/recap' && m === 'GET') return djRecap(env, ev);
     if (sub === '/playlist' && m === 'GET') return exportPlaylist(request, env, ev);
   }
   return json({ error: 'Not found' }, 404);

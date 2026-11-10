@@ -180,10 +180,16 @@
       <a class="btn ghost" id="screenLink" target="_blank">📺 Big screen</a>
       <a class="btn ghost" id="cardLink" target="_blank">🖨️ Table cards</a>
       <button class="btn ghost" id="exportBtn">⬇️ Export CSV</button>
+      <button class="btn ghost" id="recapBtn" type="button" aria-expanded="false">📊 Recap</button>
       <a class="btn ghost" id="runLink" target="_blank">🗒️ Run sheet</a>
       <a class="btn ghost" id="planLink" target="_blank" rel="noopener" hidden>💍 Couple's page</a>
       <div class="grow"></div>
       <label class="switch"><input type="checkbox" id="pause"> Pause requests</label>
+    </div>
+
+    <div class="panel" id="recapPanel" hidden>
+      <h3>📊 The night in numbers <span class="muted" id="recapName" style="font-weight:400"></span></h3>
+      <div id="recapBody"></div>
     </div>
 
     <section id="tab-list">
@@ -204,6 +210,10 @@
         <h3>🚫 Blocked guests <span class="count" id="blockCnt"></span></h3>
         <p class="muted" style="margin:0 0 8px">Their phones can't request or ask for songs at this event.</p>
         <div class="rules" id="blockList"></div>
+      </div>
+      <div class="wrapbox" id="unwrapBox" hidden>
+        <button class="btn ghost" type="button" id="unwrapBtn">↩️ Undo wrap up</button>
+        <span class="muted">Puts the songs the wrap-up answered “Not tonight” back in the queue, as they were.</span>
       </div>
       <div class="wrapbox" id="wrapBox" hidden>
         <button class="btn ghost" type="button" id="wrapBtn">🌙 Wrap up the night</button>

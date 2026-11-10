@@ -101,3 +101,58 @@ test('SESSION_SECRET: tokens are signed with it, so a token from the password al
     assert.equal((await a.req('/api/dj/events', { bearer: b.token })).status, 401);
   } finally { await b.mf.dispose(); }
 });
+
+test('wrap up the night can be undone as a whole; songs touched since stay as they are', async () => {
+  const ev = (await a.req('/api/dj/events', { method: 'POST', body: { name: 'Wrap', date: '2099-06-03', guest_cap: 0 } })).j.event;
+  const vote = (key, device) => a.req(`/api/e/${ev.slug}/vote`, { method: 'POST', dj: false, body: { key, device, name: 'Sam' } });
+  const ask = (title, device) => a.req(`/api/e/${ev.slug}/ask`, { method: 'POST', dj: false, body: { device, name: 'Ann', title } });
+  await vote(K.Shout, 'device-wwwwwwwwwwwwwww1'); await vote(K['Hey Jude'], 'device-wwwwwwwwwwwwwww2');
+  const a1 = (await ask('Unknown One', 'device-wwwwwwwwwwwwwww3')).j.ask.key, a2 = (await ask('Unknown Two', 'device-wwwwwwwwwwwwwww4')).j.ask.key;
+  await a.req(`/api/dj/events/${ev.id}/ask`, { method: 'POST', body: { key: a1, action: 'ok' } });
+  const q = async () => (await a.req(`/api/dj/events/${ev.id}/requests`)).j;
+  assert.equal((await q()).wrapped_at, 0);
+  assert.equal((await a.req(`/api/dj/events/${ev.id}/wrap`, { method: 'POST', body: { undo: true } })).status, 404, 'nothing to undo yet');
+  const w = await a.req(`/api/dj/events/${ev.id}/wrap`, { method: 'POST', body: {} });
+  assert.deepEqual([w.j.requests, w.j.asks], [2, 2]);
+  let d = await q();
+  assert.ok(d.wrapped_at > 0); assert.equal(d.event.paused, true);
+  assert.deepEqual(d.requests.map((r) => r.status), ['skipped', 'skipped']);
+  // the DJ plays one after all: the undo leaves it alone
+  await new Promise((r) => setTimeout(r, 5));
+  await a.req(`/api/dj/events/${ev.id}/action`, { method: 'POST', body: { key: K.Shout, action: 'played' } });
+  const u = await a.req(`/api/dj/events/${ev.id}/wrap`, { method: 'POST', body: { undo: true } });
+  assert.equal(u.status, 200); assert.deepEqual([u.j.requests, u.j.asks, u.j.paused], [1, 2, false]);
+  d = await q();
+  assert.equal(d.wrapped_at, 0); assert.equal(d.event.paused, false);
+  assert.equal(d.requests.find((r) => r.key === K.Shout).status, 'played');
+  assert.equal(d.requests.find((r) => r.key === K['Hey Jude']).status, 'queue');
+  assert.equal(d.asks.find((x) => x.key === a1).status, 'ok', 'an ask already answered 👍 goes back to 👍');
+  assert.equal(d.asks.find((x) => x.key === a2).status, 'new');
+  assert.equal((await a.req(`/api/dj/events/${ev.id}/wrap`, { method: 'POST', body: { undo: true } })).status, 404);
+  // guests can request again
+  assert.equal((await vote(K['Hey Jude'], 'device-wwwwwwwwwwwwwww5')).status, 200);
+});
+
+test('recap: the night in numbers', async () => {
+  const ev = (await a.req('/api/dj/events', { method: 'POST', body: { name: 'Recap night', date: '2099-06-04', guest_cap: 0 } })).j.event;
+  const empty = (await a.req(`/api/dj/events/${ev.id}/recap`)).j;
+  assert.deepEqual([empty.guests, empty.votes, empty.songs.total, empty.top.length, empty.busiest], [0, 0, 0, 0, null]);
+  const vote = (key, device) => a.req(`/api/e/${ev.slug}/vote`, { method: 'POST', dj: false, body: { key, device, name: 'Sam' } });
+  for (const d of ['1', '2', '3']) await vote(K.Shout, 'device-rrrrrrrrrrrrrrr' + d);
+  await vote(K['Hey Jude'], 'device-rrrrrrrrrrrrrrr1');
+  await a.req(`/api/e/${ev.slug}/ask`, { method: 'POST', dj: false, body: { device: 'device-rrrrrrrrrrrrrrr4', name: 'Ann', title: 'Unknown Three' } });
+  await a.req(`/api/dj/events/${ev.id}/request`, { method: 'POST', body: { key: K['Hey Jude'], name: 'Table 4' } });
+  await a.req(`/api/dj/events/${ev.id}/action`, { method: 'POST', body: { key: K.Shout, action: 'played' } });
+  await a.req(`/api/plan/${ev.plan_token}/must`, { method: 'POST', dj: false, body: { key: K.Shout } });
+  const r = (await a.req(`/api/dj/events/${ev.id}/recap`)).j;
+  assert.equal(r.guests, 4, 'three voters and one who only asked');
+  assert.equal(r.votes, 4); assert.equal(r.hand_added, 1);
+  assert.deepEqual(r.songs, { total: 2, played: 1, skipped: 0, waiting: 1 });
+  assert.deepEqual(r.asks, { total: 1, played: 0, passed: 0 });
+  assert.deepEqual(r.top.map((t) => [t.title, t.votes, t.status]), [['Shout', 3, 'played'], ['Hey Jude', 2, 'queue']]);
+  assert.deepEqual(r.must, { total: 1, played: 1 }, 'a Must Play song that went through the queue counts as played');
+  assert.equal(r.hours.reduce((n, h) => n + h.n, 0), 5); assert.ok(r.busiest.n >= 1);
+  assert.ok(r.first_at > 0 && r.last_at >= r.first_at);
+  assert.equal(JSON.stringify(r).includes('device-'), false, 'no phone ids in the recap');
+  assert.equal((await a.req(`/api/dj/events/${ev.id}/recap`, { dj: false })).status, 401);
+});
