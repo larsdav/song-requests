@@ -2,7 +2,8 @@
 import { ASSETS } from './assets.gen.js';
 import { songKey, clean, norm, groupKey, groupSongs, pickVersion, baseTitle, primaryArtist, leadArtist, artistMatches, checkGuestName, NAME_MAX, genreOf, genreMatches, normGenre, bucketOf, bucketValue, bucketByValue, MOMENTS, GUEST_REQUESTS, explicitOnly, isExplicitVersion, pathOf, secondsOf, PLAN_LIMITS, checkNote } from '../public/lib/songs.js';
 
-const DEVICE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+// A guest phone's id. Ids starting "dj-" are the booth's own (hand-added requests), which can't be blocked, so guests may not use them.
+const DEVICE_RE = /^(?!dj-)[A-Za-z0-9_-]{16,64}$/;
 const KEY_RE = /^[0-9a-z]{1,13}$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const LIB_TABLE_RE = /^songs_[0-9]{10,16}$/;
@@ -191,7 +192,7 @@ function validDate(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.pars
 function validColor(s) { return s === '' || /^#[0-9a-fA-F]{6}$/.test(s); }
 
 // ---------- DJ auth ----------
-// Session token "v2.<issued, base36 ms>.<HMAC-SHA256(DJ_PASSWORD, "dj-session-v2|<epoch>|<issued>")>". Valid for
+// Session token "v2.<issued, base36 ms>.<HMAC-SHA256(sessionKey, "dj-session-v2|<epoch>|<issued>")>". Valid for
 // SESSION_MS; a token older than SESSION_RENEW_MS gets a fresh one back in the x-dj-token header, so a booth
 // in use never expires. "Sign out all devices" bumps meta.dj_epoch, which invalidates every token at once.
 const SESSION_MS = 30 * 86400000;
@@ -212,9 +213,12 @@ async function djEpoch(env) {
   const r = await env.DB.prepare(`SELECT value FROM meta WHERE key = 'dj_epoch'`).first();
   return r ? r.value : '0';
 }
+// With the optional SESSION_SECRET secret set, tokens are signed with it and the password together, so a token that
+// leaks can't be used to guess the password offline; changing either one signs every device out.
+const sessionKey = (env) => (env.SESSION_SECRET ? `${env.SESSION_SECRET}|${env.DJ_PASSWORD}` : env.DJ_PASSWORD);
 async function djToken(env, epoch, issued = Date.now()) {
   const t = issued.toString(36);
-  return `v2.${t}.${await hmacHex(env.DJ_PASSWORD, `dj-session-v2|${epoch}|${t}`)}`;
+  return `v2.${t}.${await hmacHex(sessionKey(env), `dj-session-v2|${epoch}|${t}`)}`;
 }
 // { denied: Response } or { renew: new token | '' }
 async function requireDJ(request, env) {
@@ -1781,8 +1785,8 @@ function assetBody(name, a) {
   return binCache.get(name);
 }
 function serveAsset(name, extraHeaders = {}) {
+  if (!Object.hasOwn(ASSETS, name)) return null; // not ASSETS[name]: "/constructor" or "/__proto__" would hit Object.prototype
   const a = ASSETS[name];
-  if (!a) return null;
   const cc = name.endsWith('.html') || name.endsWith('sw.js') || name.endsWith('.webmanifest') ? 'no-cache' : name.startsWith('icons/') ? 'public, max-age=86400' : 'public, max-age=300';
   const sec = name.endsWith('.html') ? PAGE_HEADERS : {};
   return new Response(assetBody(name, a), { headers: { 'content-type': a.type, 'cache-control': cc, 'x-content-type-options': 'nosniff', ...sec, ...extraHeaders } });
@@ -1994,11 +1998,18 @@ const IP_KEEP_DAYS = 30;
 const GUEST_KEEP_DAYS = 365;
 async function forgetGuests(env, now = Date.now()) {
   const db = env.DB;
-  const [ips, names] = await db.batch([
-    db.prepare(`UPDATE votes SET ip = '' WHERE ip <> '' AND created_at < ?`).bind(now - IP_KEEP_DAYS * 86400000),
-    db.prepare(`UPDATE votes SET name = '', note = '' WHERE (name <> '' OR note <> '') AND event_id IN (SELECT id FROM events WHERE event_date < ?)`).bind(todayISO(-GUEST_KEEP_DAYS)),
+  const ipCut = now - IP_KEEP_DAYS * 86400000, old = todayISO(-GUEST_KEEP_DAYS);
+  const oldEvents = 'event_id IN (SELECT id FROM events WHERE event_date < ?)';
+  // The same rules for votes, for songs asked for that aren't in the library (song_asks) and for the blocked list.
+  const [ips, askIps, names, askNames, blockedNames] = await db.batch([
+    db.prepare(`UPDATE votes SET ip = '' WHERE ip <> '' AND created_at < ?`).bind(ipCut),
+    db.prepare(`UPDATE song_asks SET ip = '' WHERE ip <> '' AND created_at < ?`).bind(ipCut),
+    db.prepare(`UPDATE votes SET name = '', note = '' WHERE (name <> '' OR note <> '') AND ${oldEvents}`).bind(old),
+    db.prepare(`UPDATE song_asks SET name = '', note = '' WHERE (name <> '' OR note <> '') AND ${oldEvents}`).bind(old),
+    db.prepare(`UPDATE blocked_devices SET name = '' WHERE name <> '' AND ${oldEvents}`).bind(old),
   ]);
-  if (ips.meta.changes || names.meta.changes) console.log(`retention: cleared ${ips.meta.changes} IP(s), ${names.meta.changes} guest name/note row(s)`);
+  const nIps = ips.meta.changes + askIps.meta.changes, nNames = names.meta.changes + askNames.meta.changes + blockedNames.meta.changes;
+  if (nIps || nNames) console.log(`retention: cleared ${nIps} IP(s), ${nNames} guest name/note row(s)`);
 }
 
 async function djApi(request, env, ctx, p, m) {
