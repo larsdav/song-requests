@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Factory pre-push hook (any agent or person, any tool that uses git): refuses a push to a protected branch and a
+# push whose check fails. A person who really means it can skip it with `git push --no-verify`.
+set -uo pipefail
+# The repo's own hook in .git/hooks (pre-commit framework, lefthook, a hand-written one) keeps running: setting
+# core.hooksPath would otherwise switch it off. Run after the factory's checks pass.
+own="$(git rev-parse --git-common-dir)/hooks/pre-push"
+root=$(git rev-parse --show-toplevel) || exit 0
+# the protected branches, read once (no pipe into grep -q: with pipefail a failed producer would hide a match)
+list=$( { [ -f "$root/.agents/protected-branches" ] && grep -v '^[[:space:]]*#' "$root/.agents/protected-branches" | sed 's/[[:space:]]*$//' | grep -v '^$'
+  git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##'; } || true )
+zero=0000000000000000000000000000000000000000
+pushing=0
+input=$(cat)
+while read -r _lref lsha rref _rsha; do
+  b=${rref#refs/heads/}
+  if grep -qxF -- "$b" <<<"$list"; then
+    echo "factory: $b is a protected branch (.agents/protected-branches). Push your own branch and open a pull request." >&2
+    exit 1
+  fi
+  [ "$lsha" != "$zero" ] && pushing=1
+done <<<"$input"
+if [ "$pushing" = 1 ] && [ -f "$root/.agents/check.sh" ] && ! out=$(bash "$root/.agents/check.sh" 2>&1); then
+  echo "factory: .agents/check.sh failed, so nothing was pushed:" >&2
+  printf '%s\n' "$out" | tail -n 40 >&2
+  exit 1
+fi
+[ -x "$own" ] && { printf '%s\n' "$input" | "$own" "$@" || exit $?; }
+exit 0

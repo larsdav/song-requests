@@ -1,0 +1,9 @@
+bin/gate.sh
+bin/guard.sh
+git-hooks/pre-commit
+git-hooks/pre-push
+workflows/retro.md
+workflows/review.md
+workflows/setup.md
+workflows/spec.md
+workflows/work-issue.md

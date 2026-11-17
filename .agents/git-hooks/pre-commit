@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Factory pre-commit hook: refuses a commit that changes a frozen file (.agents/frozen-paths: a merged migration) or
+# commits a generated one (a "!" glob). New files are fine. A person who means it can use `git commit --no-verify`.
+set -uo pipefail
+# The repo's own hook in .git/hooks (pre-commit framework, lefthook, a hand-written one) keeps running: setting
+# core.hooksPath would otherwise switch it off. Run after the factory's checks pass.
+own="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+root=$(git rev-parse --show-toplevel) || exit 0
+guard="$root/.agents/bin/guard.sh"
+[ -f "$guard" ] || { [ -x "$own" ] && exec "$own" "$@"; exit 0; }
+status=0
+# changed, deleted or renamed: the guard knows whether the file is merged and frozen, or generated
+while IFS= read -r -d '' f; do
+  bash "$guard" path "$root/$f" || status=1
+done < <(git diff --cached --name-only --diff-filter=MDR -z)
+# added: only generated files are refused
+generated=$(grep '^!' "$root/.agents/frozen-paths" 2>/dev/null | sed 's/^!//; s/[[:space:]]*$//')
+if [ -n "$generated" ]; then
+  while IFS= read -r -d '' f; do
+    while IFS= read -r g; do
+      # shellcheck disable=SC2254
+      case "$f" in $g) echo "factory: $f is generated (.agents/frozen-paths) and is not committed" >&2; status=1 ;; esac
+    done <<<"$generated"
+  done < <(git diff --cached --name-only --diff-filter=A -z)
+fi
+[ "$status" = 0 ] && [ -x "$own" ] && { "$own" "$@" || exit $?; }
+exit $status
