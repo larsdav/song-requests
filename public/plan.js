@@ -1,11 +1,11 @@
-import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
+import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/songs.js';
 
 // Couple's planning page (/p/<token>): Must Play, Nice to Play, Do Not Play (songs, artists, genres),
 // special-moment song pickers, and whether guests can request songs.
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = searchText; // search boxes: accents, "&" and apostrophes don't matter
   const token = (location.pathname.match(/^\/p\/([a-f0-9]{32})$/) || [])[1];
   const API = '/api/plan/' + token;
   let songs = [], st = null, readOnly = false, tab = 'must';
@@ -347,9 +347,9 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
     if (!artists) {
       const m = new Map();
       for (const s of songs) { const p = leadArtist(s.artist); if (p && !m.has(p)) m.set(p, leadCredit(s.artist)); } // "Earth, Wind & Fire" stays whole
-      artists = [...m];
+      artists = [...m].map(([n, d]) => [n, d, norm(d)]); // cleaned once, the same way as the query
     }
-    const hits = artists.filter(([n]) => n.startsWith(q) || n.includes(' ' + q)).slice(0, 6);
+    const hits = artists.filter(([, , t]) => t.startsWith(q) || t.includes(' ' + q)).slice(0, 6);
     $('aSugg').innerHTML = hits.map(([, d]) => `<li><button type="button" data-sugg="${esc(d)}">${esc(d)}</button></li>`).join('');
   });
   async function loadGenres() {
