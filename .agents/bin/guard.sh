@@ -133,6 +133,47 @@ check_push() {
   return 0
 }
 
+# GitHub's own CLI writes straight to GitHub, past the git hooks: merging a pull request, or a REST call that commits,
+# merges or moves a branch. Those are the person's to do. Reads (gh api with GET, the default with no fields) pass.
+check_gh() {
+  local seg=$1 t write=0 path=""
+  local -a words
+  read -ra words <<<"$seg"
+  # drop gh's own flags before the subcommand (gh -R owner/repo pr merge)
+  local -a rest=("${words[0]}"); local j=1
+  while [ "$j" -lt "${#words[@]}" ]; do
+    case "${words[$j]}" in
+      -R|--repo|--hostname) j=$((j + 2)); continue ;;
+      -*) j=$((j + 1)); continue ;;
+    esac
+    rest+=("${words[@]:$j}"); break
+  done
+  words=("${rest[@]}")
+  case "${words[1]:-} ${words[2]:-}" in
+    "pr merge") block "\"$seg\" merges a pull request: merging is the owner's to do" ;;
+    "api "*) ;;
+    *) return 0 ;;
+  esac
+  local i=2 n=${#words[@]}
+  while [ "$i" -lt "$n" ]; do
+    t=${words[$i]}
+    case "$t" in
+      -X|--method) i=$((i + 1)); case "${words[$i]:-}" in [Gg][Ee][Tt]) write=-1 ;; *) write=1 ;; esac ;;
+      -X*|--method=*) case "${t#-X}" in *[Gg][Ee][Tt]) write=-1 ;; *) write=1 ;; esac ;;
+      -f|-F|--field|--raw-field|--input) [ "$write" = -1 ] || write=1; i=$((i + 1)) ;;
+      -f*|-F*|--field=*|--raw-field=*|--input=*) [ "$write" = -1 ] || write=1 ;;
+      -*) ;;
+      *) [ -z "$path" ] && path=$t ;;
+    esac
+    i=$((i + 1))
+  done
+  [ "$write" = 1 ] || return 0
+  if grep -Eq '(^|/)(contents|merges|merge-upstream|git/(refs|commits|trees|blobs))(/|$)|/pulls/[^/]+/merge$|/branches/[^/]+/rename$' <<<"$path"; then
+    block "\"$seg\" writes to the repository through GitHub's API, past the git hooks: push a branch and open a pull request instead"
+  fi
+  return 0
+}
+
 check_cmd() {
   local seg re
   while IFS= read -r seg; do
@@ -142,6 +183,7 @@ check_cmd() {
     if grep -Eq '^git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)' <<<"$seg"; then
       check_push "$seg"
     fi
+    grep -Eq '^gh[[:space:]]' <<<"$seg" && check_gh "$seg"
   done < <(segments "$1")
   return 0
 }
