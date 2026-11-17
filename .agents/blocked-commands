@@ -1,0 +1,11 @@
+# Commands no agent runs here: one extended regular expression per line, matched where a command starts (after an
+# optional npx/sudo/env). Quoted text and heredoc bodies are ignored. Pushes to protected branches and force pushes
+# are refused by the guard itself; list deploys, production database and secret commands here.
+wrangler[^|;&]*[[:space:]](deploy|publish)
+wrangler[^|;&]*[[:space:]]versions[[:space:]]+(deploy|upload)
+wrangler[^|;&]*--remote
+wrangler[^|;&]*[[:space:]]secret[[:space:]]
+wrangler[[:space:]]+(delete|rollback)
+npm[[:space:]]+run[[:space:]]+(deploy|db:init)
+node[[:space:]]+(\./)?scripts/import-songs\.mjs[^|;&]*--url=https://
+npm[[:space:]]+run[[:space:]]+(seed:sample|import-songs)[^|;&]*--url=https://
