@@ -21,11 +21,11 @@ permissions:
   issues: write
   checks: read
 concurrency:   # a push gets its own group, so another event can never cancel the run that takes the label off
-  group: automerge-${{ github.event.workflow_run.head_branch || github.event.check_suite.head_branch || github.event.pull_request.head.ref }}-${{ github.event.action == 'synchronize' && 'push' || 'merge' }}
+  group: automerge-${{ github.event.workflow_run.head_branch || github.event.check_suite.head_branch || github.event.pull_request.head.ref }}-${{ (github.event.action == 'synchronize' || github.event.action == 'reopened') && 'push' || 'merge' }}
 jobs:
   automerge:
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_run' && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push') && github.event.workflow_run.conclusion == 'success') ||
       github.event_name == 'check_suite' ||
       github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
@@ -59,7 +59,7 @@ jobs:
                 if ! out=$(gh api -X DELETE "repos/$REPO/issues/$PR_NUMBER/labels/automerge" --silent 2>&1); then
                   grep -q 'HTTP 404' <<<"$out" || { echo "Could not take the automerge label off #$PR_NUMBER: $out"; exit 1; }
                 fi
-                gh pr comment "$PR_NUMBER" -R "$REPO" --body "New commits after the \`automerge\` label: I took it off, since they were not reviewed. Add it again once they are."
+                gh pr comment "$PR_NUMBER" -R "$REPO" --body "I took the \`automerge\` label off: the pull request was pushed to or reopened after it went on, and that may not have been reviewed. Add it again once it is."
               fi
               exit 0
             fi
