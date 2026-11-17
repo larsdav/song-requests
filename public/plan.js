@@ -345,9 +345,9 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
     if (!artists) {
       const m = new Map();
       for (const s of songs) { const p = leadArtist(s.artist); if (p && !m.has(p)) m.set(p, leadCredit(s.artist)); } // "Earth, Wind & Fire" stays whole
-      artists = [...m];
+      artists = [...m].map(([n, d]) => [n, d, norm(d)]); // cleaned once, the same way as the query
     }
-    const hits = artists.filter(([, d]) => { const t = norm(d); return t.startsWith(q) || t.includes(' ' + q); }).slice(0, 6); // same cleanup as the query
+    const hits = artists.filter(([, , t]) => t.startsWith(q) || t.includes(' ' + q)).slice(0, 6);
     $('aSugg').innerHTML = hits.map(([, d]) => `<li><button type="button" data-sugg="${esc(d)}">${esc(d)}</button></li>`).join('');
   });
   async function loadGenres() {

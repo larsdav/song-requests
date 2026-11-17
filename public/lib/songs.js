@@ -5,7 +5,8 @@ export const norm = (s) => { s = String(s ?? '').toLowerCase(); return (/^[\x00-
   .replace(/&/g, ' and ').replace(/\b(feat|ft|featuring)\b\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim(); };
 
 // Text for search boxes: like norm, but apostrophes vanish instead of splitting a word, so "dont", "don't" and
-// "Don't" all find "Don't Stop Believin'". For matching only; song keys keep using norm, so they never change.
+// "Don't" all find "Don't Stop Believin'". Like norm it also drops "feat"/"ft"/"featuring", so a query of just "ft"
+// is empty. For matching only; song keys keep using norm, so they never change.
 export const searchText = (s) => norm(String(s ?? '').replace(/['\u2018\u2019`\u00b4]/g, ''));
 
 export const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
