@@ -3,9 +3,13 @@
 # are refused by the guard itself; list deploys, production database and secret commands here.
 wrangler[^|;&]*[[:space:]](deploy|publish)
 wrangler[^|;&]*[[:space:]]versions[[:space:]]+(deploy|upload)
-wrangler[^|;&]*--remote
+wrangler[^|;&]*[[:space:]](-r|--remote)([[:space:]=]|$)
+npm[[:space:]]+run[[:space:]]+dev[^|;&]*--remote
 wrangler[^|;&]*[[:space:]]secret[[:space:]]
 wrangler[[:space:]]+(delete|rollback)
 npm[[:space:]]+run[[:space:]]+(deploy|db:init)
 node[[:space:]]+(\./)?scripts/import-songs\.mjs[^|;&]*--url=https://
 npm[[:space:]]+run[[:space:]]+(seed:sample|import-songs)[^|;&]*--url=https://
+wrangler[^|;&]*[[:space:]]d1[[:space:]]+time-travel[[:space:]]+restore
+wrangler[^|;&]*[[:space:]](d1|kv|queues|hyperdrive|email|workflows)[[:space:]]+[^|;&]*(create|delete|update|trigger)
+wrangler[^|;&]*[[:space:]]r2[[:space:]]+bucket[[:space:]]
