@@ -10,6 +10,13 @@
 <title>Request a Song 🎶</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/app.css">
+<style>
+  /* search results on a phone: the whole title and artist, wrapping, beside the Request button */
+  @media (max-width:600px){
+    #results .item .t,#results .item .a{white-space:normal;overflow-wrap:anywhere}
+    #results .item .badge{white-space:normal;max-width:45%}
+  }
+</style>
 </head>
 <body>
 <div class="wrap">

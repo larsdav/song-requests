@@ -4,10 +4,37 @@
 export const norm = (s) => { s = String(s ?? '').toLowerCase(); return (/^[\x00-\x7f]*$/.test(s) ? s : s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
   .replace(/&/g, ' and ').replace(/\b(feat|ft|featuring)\b\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim(); };
 
-// Text for search boxes: like norm, but apostrophes vanish instead of splitting a word, so "dont", "don't" and
-// "Don't" all find "Don't Stop Believin'". Like norm it also drops "feat"/"ft"/"featuring", so a query of just "ft"
-// is empty. For matching only; song keys keep using norm, so they never change.
-export const searchText = (s) => norm(String(s ?? '').replace(/['\u2018\u2019`\u00b4]/g, ''));
+// Text for search boxes: lower case, accents and "&" handled like norm, but apostrophes vanish instead of splitting
+// a word ("dont", "don't" and "Don't" all find "Don't Stop Believin'"), and words like "feat" stay (so "little feat"
+// finds Little Feat). For matching only; song keys keep using norm, so they never change.
+export const searchText = (s) => { s = String(s ?? '').toLowerCase().replace(/['\u2018\u2019`\u00b4]/g, '');
+  return (/^[\x00-\x7f]*$/.test(s) ? s : s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim(); };
+
+// The guest search: songs whose title + artist contain every word of the query, best first (exact title, then a
+// title or artist that starts with the query, then a title containing it; shorter titles first). Each song's
+// cleaned title and artist are cached on it (nt, na) the first time.
+export function rankSongs(songs, q) {
+  const terms = searchText(q).split(' ').filter(Boolean);
+  if (!terms.length) return [];
+  const nq = terms.join(' ');
+  const out = [];
+  for (const s of songs) {
+    if (s.nt === undefined) { s.nt = searchText(s.title); s.na = searchText(s.artist); }
+    const hay = s.nt + ' ' + s.na;
+    let ok = true;
+    for (const t of terms) if (!hay.includes(t)) { ok = false; break; }
+    if (!ok) continue;
+    let score = 0;
+    if (s.nt === nq) score += 100;
+    if (s.nt.startsWith(nq)) score += 50;
+    if (s.na.startsWith(nq)) score += 30;
+    if (s.nt.includes(nq)) score += 20;
+    score -= s.nt.length / 100;
+    out.push([score, s]);
+  }
+  out.sort((a, b) => b[0] - a[0]);
+  return out.map(([, s]) => s);
+}
 
 export const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 
