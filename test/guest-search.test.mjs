@@ -13,6 +13,8 @@ const lib = () => [
   { title: 'Shout', artist: 'The Isley Brothers' },
   { title: 'Twist and Shout', artist: 'The Beatles' },
   { title: 'Shout (Extended Party Mix With Extra Long Title)', artist: 'The Isley Brothers' },
+  { title: 'Dixie Chicken', artist: 'Little Feat' },
+  { title: 'Little Lies', artist: 'Fleetwood Mac' },
 ];
 const titles = (q) => rankSongs(lib(), q).map((s) => s.title);
 
@@ -22,6 +24,11 @@ test('guests find a song with or without its apostrophes', () => {
   }
   assert.deepEqual(titles('aint no mountain'), ["Ain't No Mountain High Enough"]);
   assert.deepEqual(titles('dont stop'), ["Don't Stop Me Now", "Don't Stop Believin'"]); // shorter title first
+});
+
+test('words like "feat" are kept: "little feat" finds Little Feat, not every "little"', () => {
+  assert.deepEqual(titles('little feat'), ['Dixie Chicken']);
+  assert.deepEqual(titles('feat'), ['Dixie Chicken']);
 });
 
 test('accents and "&" match; an empty query finds nothing', () => {
