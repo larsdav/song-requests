@@ -9,6 +9,32 @@ export const norm = (s) => { s = String(s ?? '').toLowerCase(); return (/^[\x00-
 // is empty. For matching only; song keys keep using norm, so they never change.
 export const searchText = (s) => norm(String(s ?? '').replace(/['\u2018\u2019`\u00b4]/g, ''));
 
+// The guest search: songs whose title + artist contain every word of the query, best first (exact title, then a
+// title or artist that starts with the query, then a title containing it; shorter titles first). Each song's
+// cleaned title and artist are cached on it (nt, na) the first time.
+export function rankSongs(songs, q) {
+  const terms = searchText(q).split(' ').filter(Boolean);
+  if (!terms.length) return [];
+  const nq = terms.join(' ');
+  const out = [];
+  for (const s of songs) {
+    if (s.nt === undefined) { s.nt = searchText(s.title); s.na = searchText(s.artist); }
+    const hay = s.nt + ' ' + s.na;
+    let ok = true;
+    for (const t of terms) if (!hay.includes(t)) { ok = false; break; }
+    if (!ok) continue;
+    let score = 0;
+    if (s.nt === nq) score += 100;
+    if (s.nt.startsWith(nq)) score += 50;
+    if (s.na.startsWith(nq)) score += 30;
+    if (s.nt.includes(nq)) score += 20;
+    score -= s.nt.length / 100;
+    out.push([score, s]);
+  }
+  out.sort((a, b) => b[0] - a[0]);
+  return out.map(([, s]) => s);
+}
+
 export const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 
 // Stable short id for a song: 53-bit cyrb53 hash of normalized "title|artist", base36.

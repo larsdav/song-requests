@@ -1,4 +1,4 @@
-import { libSongs, checkGuestName } from '/lib/songs.js';
+import { libSongs, checkGuestName, searchText, rankSongs } from '/lib/songs.js';
 import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 
@@ -28,8 +28,6 @@ import { createLive } from '/lib/live.js';
   const voted = new Set(JSON.parse(localStorage.getItem(votedKey) || '[]'));
   const markVoted = (k) => { voted.add(k); localStorage.setItem(votedKey, JSON.stringify([...voted])); };
 
-  const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 
   let songs = [];
   let lastRes = []; // songs in the current results (request sheet looks here first)
@@ -146,7 +144,7 @@ import { createLive } from '/lib/live.js';
       const r = await fetch('/api/library');
       const data = await r.json();
       songs = libSongs(data);
-      for (const s of songs) { s.nt = norm(s.title); s.na = norm(s.artist); }
+      for (const s of songs) { s.nt = searchText(s.title); s.na = searchText(s.artist); } // apostrophes, accents and "&" don't matter
       $('sampleBanner').hidden = data.source !== 'sample';
       updateHint();
       render();
@@ -159,27 +157,10 @@ import { createLive } from '/lib/live.js';
   }
 
   function search(q) {
-    const terms = norm(q).split(' ').filter(Boolean);
-    if (!terms.length) return [];
-    const nq = terms.join(' ');
-    const out = [];
-    for (const s of songs) {
-      const hay = s.nt + ' ' + s.na;
-      let ok = true;
-      for (const t of terms) if (!hay.includes(t)) { ok = false; break; }
-      if (!ok) continue;
-      let score = 0;
-      if (s.nt === nq) score += 100;
-      if (s.nt.startsWith(nq)) score += 50;
-      if (s.na.startsWith(nq)) score += 30;
-      if (s.nt.includes(nq)) score += 20;
-      score -= s.nt.length / 100;
-      out.push([score, s]);
-    }
-    out.sort((a, b) => b[0] - a[0]);
+    const out = rankSongs(songs, q);
     // Do Not Play is checked only for the best matches, so a short query doesn't hash every song.
     const res = [];
-    for (const [, s] of out) { if (!isBlocked(s.key)) res.push(s); if (res.length === 40) break; }
+    for (const s of out) { if (!isBlocked(s.key)) res.push(s); if (res.length === 40) break; }
     return res;
   }
 
