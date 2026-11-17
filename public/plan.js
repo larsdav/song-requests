@@ -71,9 +71,11 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   const dnpKeys = () => new Set(st.dnp.map((m) => m.key));
   const dis = () => (readOnly ? 'disabled' : '');
 
+  // a list or moment song that a block also hits: the DJ's block wins, so say so plainly
+  const blockTag = (m) => (m.blocked ? `<div class="blocked-note">⛔ ${m.blocked.by === 'dj' ? `Blocked by your DJ (${esc(m.blocked.label)}). Ask them if you'd still like it.` : `Blocked by your ${esc(m.blocked.label)} block`}</div>` : '');
   function itemRow(m, list) {
     const icon = list === 'nice' ? '🙂' : '⭐';
-    return `<li class="item" style="flex-wrap:wrap"><div class="meta" style="flex:1"><div class="t">${icon} ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}${m.source === 'dj' ? '<span class="tag">added by your DJ</span>' : ''}</div><div class="a">${esc(m.artist || '')}</div>
+    return `<li class="item" style="flex-wrap:wrap"><div class="meta" style="flex:1"><div class="t">${icon} ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}${m.source === 'dj' ? '<span class="tag">added by your DJ</span>' : ''}</div><div class="a">${esc(m.artist || '')}</div>${blockTag(m)}
       <input class="noteIn" data-note="${esc(m.key)}" data-list="${list}" maxlength="80" placeholder="Note (optional), e.g. Play during dinner" value="${esc(m.note)}" ${dis()}></div>
       <button class="btn ghost sm" data-rm-item="${esc(m.key)}" ${dis()}>Remove</button></li>`;
   }
@@ -174,7 +176,7 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
       const foot = `<div class="mfoot">${m.skip ? '' : `<label class="mtl">🕗 <input type="time" class="mtime" data-mtime="${m.id}" value="${esc(m.time || '')}" aria-label="Time for ${esc(m.label)}" ${dis()}></label>`}<label class="skipme"><input type="checkbox" data-mskip="${m.id}" ${m.skip ? 'checked' : ''} ${dis()}> Not doing this</label>
         ${m.custom ? `<button class="btn ghost sm" data-crename="${m.id}" ${dis()}>Rename</button><button class="btn ghost sm" data-cremove="${m.id}" ${dis()}>Remove</button>` : ''}</div>`;
       if (m.skip) return `<div class="moment skipped" data-m="${m.id}">${head}${foot}</div>`;
-      const song = m.title ? `<div class="msong"><div class="meta"><div class="t">🎵 ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}</div><div class="a">${esc(m.artist || '')}</div></div>
+      const song = m.title ? `<div class="msong"><div class="meta"><div class="t">🎵 ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}</div><div class="a">${esc(m.artist || '')}</div>${blockTag(m)}</div>
           <button class="btn ghost sm" data-pick="${m.id}" ${dis()}>Change</button><button class="btn ghost sm" data-clear="${m.id}" ${dis()}>Clear</button></div>`
         : `<button class="btn ghost sm" data-pick="${m.id}" ${dis()}>🔎 Pick a song</button>`;
       const choice = M.choice ? `<div class="choice" role="radiogroup" aria-label="${esc(m.label)}">${[['yes', 'Yes'], ['no', 'No'], ['more', 'Tell me more']].map(([v, t]) =>
