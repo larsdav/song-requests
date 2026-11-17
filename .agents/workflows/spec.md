@@ -21,3 +21,10 @@ description: Turn a rough idea, bug report or request into an issue an agent can
    be merged alone, and say in which order. If an agent could not see its own work for this issue (no way to run or
    look at the part it changes), make that missing tool the first issue.
 5. Show the draft. Create the issue only after a yes.
+
+**Unattended** (a scheduled run with nobody to answer, starting from an issue labelled `idea`): read the issue's
+comments too, since answers to earlier questions are there. Don't ask; choose the defaults and list each under
+Decisions, so the owner overrules them by editing the issue. Ask only when no default is sensible: then comment the
+questions on the issue and stop. Write the spec into that issue and create no new ones: if it needs splitting (step 4),
+write the first part and list the rest under "Next issues" for the owner to file. Keep the owner's original title and
+body at the end, quoted. The owner's yes is swapping `spec-ready` for `agent`.
