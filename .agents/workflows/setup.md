@@ -41,7 +41,9 @@ left stubs for the parts that depend on this repo. Make those true. Only write d
 7. **Agent adapters**: finish any "TO DO" lines `install.sh` printed for the adapters it wrote (an existing settings
    file it did not overwrite). Add this repo's test and build commands to each adapter's list of commands that run
    without asking. If an agent here can call tools the guard cannot see (a hosted API, a database console) that
-   reach production, set that agent to ask before using them.
+   reach production, set that agent to ask before using them. The same goes for tools that write to the repository
+   on the code host directly (commit or delete a file, push files, merge a pull request): they skip the guard and
+   the git hooks, and a private repository on a free plan has no branch protection to stop them.
 
 8. **Prove it.** `.agents/bin/guard.sh cmd "<a deploy command>"` and `guard.sh path <a merged migration>` exit 2;
    `guard.sh cmd "git push origin <deploy branch>"` exits 2; `.agents/check.sh` passes; break a test, see
