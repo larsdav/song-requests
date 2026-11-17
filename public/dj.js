@@ -1,10 +1,9 @@
-import { parseSongList, libSongs, GUEST_REQUESTS } from '/lib/songs.js';
+import { parseSongList, libSongs, GUEST_REQUESTS, searchText, rankSongs } from '/lib/songs.js';
 import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 const CHUNK = 2000; // songs per upload request (server max 2500); ~60 ms of CPU each on Workers Paid
 
 let token = localStorage.getItem('sr_dj_token') || '';
@@ -486,11 +485,10 @@ $('errClear').onclick = async () => {
 
 // ---------- DJ adds a request (a guest asked in person) ----------
 function renderAddResults() {
-  const q = norm($('addQ').value);
-  if (!q || !library) { $('addResults').innerHTML = ''; return; }
-  const terms = q.split(' ');
+  const q = $('addQ').value;
+  if (!searchText(q) || !library) { $('addResults').innerHTML = ''; return; }
   const byKey = new Map(data.requests.map((r) => [r.key, r]));
-  const res = library.filter((s) => terms.every((t) => (s.nt + ' ' + s.na).includes(t))).slice(0, 8);
+  const res = rankSongs(library, q).slice(0, 8); // the guest search: apostrophes don't matter, closest title first
   $('addResults').innerHTML = res.length ? res.map((s) => {
     const r = byKey.get(s.key);
     const act = !r ? `<button class="btn" data-addreq="${esc(s.key)}">➕ Add</button>`
@@ -616,7 +614,7 @@ async function ensureLibrary(force) {
   const r = await fetch('/api/library', { cache: force ? 'no-cache' : 'default' });
   const j = await r.json();
   library = libSongs(j);
-  for (const s of library) { s.nt = norm(s.title); s.na = norm(s.artist); }
+  for (const s of library) { s.nt = searchText(s.title); s.na = searchText(s.artist); }
   libByKey = new Map(library.map((s) => [s.key, s]));
   $('sampleBanner').hidden = j.source !== 'sample';
   return library;
@@ -668,11 +666,10 @@ function renderDnp() {
   renderDnpResults();
 }
 function renderDnpResults() {
-  const q = norm($('dnpQ').value);
-  if (!q || !library) { $('dnpResults').innerHTML = ''; return; }
-  const terms = q.split(' ');
+  const q = $('dnpQ').value;
+  if (!searchText(q) || !library) { $('dnpResults').innerHTML = ''; return; }
   const blocked = new Set(dnpItems.map((d) => d.key));
-  const res = library.filter((s) => terms.every((t) => (s.nt + ' ' + s.na).includes(t))).slice(0, 15);
+  const res = rankSongs(library, q).slice(0, 15);
   $('dnpResults').innerHTML = res.length ? res.map((s) => `
     <li class="item"><div class="meta"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div>${verChip(s.key)}</div>
       ${ruleByKey.has(s.key) && !blocked.has(s.key) ? `<div class="when">🚫 Blocked by rule · ${esc(ruleText(ruleByKey.get(s.key)))}</div>` : ''}
