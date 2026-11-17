@@ -133,44 +133,52 @@ check_push() {
   return 0
 }
 
-# GitHub's own CLI writes straight to GitHub, past the git hooks: merging a pull request, or a REST call that commits,
-# merges or moves a branch. Those are the person's to do. Reads (gh api with GET, the default with no fields) pass.
+# GitHub's own CLI writes straight to GitHub, past the git hooks: merging a pull request, syncing a branch on GitHub,
+# or a REST call that commits, merges or moves a branch. Those are the person's to do. Reads (gh api with GET, the
+# default when no fields are sent) pass, and so do writes elsewhere (an issue comment). A write whose path is hidden in
+# quotes is refused too: the guard cannot see where it goes.
 check_gh() {
-  local seg=$1 t write=0 path=""
-  local -a words
+  local seg=$1 t i n
+  local -a words pos=()
   read -ra words <<<"$seg"
-  # drop gh's own flags before the subcommand (gh -R owner/repo pr merge)
-  local -a rest=("${words[0]}"); local j=1
-  while [ "$j" -lt "${#words[@]}" ]; do
-    case "${words[$j]}" in
-      -R|--repo|--hostname) j=$((j + 2)); continue ;;
-      -*) j=$((j + 1)); continue ;;
-    esac
-    rest+=("${words[@]:$j}"); break
+  n=${#words[@]}; i=1
+  while [ "$i" -lt "$n" ]; do # gh's own flags before the command: gh -R owner/repo pr merge
+    case "${words[$i]}" in -R|--repo|--hostname) i=$((i + 2)) ;; -*) i=$((i + 1)) ;; *) break ;; esac
   done
-  words=("${rest[@]}")
-  case "${words[1]:-} ${words[2]:-}" in
+  local cmd=${words[$i]:-}; i=$((i + 1))
+  while [ "$i" -lt "$n" ]; do # the subcommand, past flags given before it: gh pr -R owner/repo merge
+    case "${words[$i]}" in -R|--repo|--hostname) i=$((i + 2)) ;; -*) i=$((i + 1)) ;; *) break ;; esac
+  done
+  local sub=${words[$i]:-}
+  case "$cmd $sub" in
     "pr merge") block "\"$seg\" merges a pull request: merging is the owner's to do" ;;
-    "api "*) ;;
-    *) return 0 ;;
+    "repo sync") block "\"$seg\" updates a branch on GitHub directly: that is the owner's to do" ;;
   esac
-  local i=2 n=${#words[@]}
+  [ "$cmd" = api ] || return 0
+  local write=0 get=0 m
+  i=$(( $(printf '%s\n' "${words[@]}" | grep -nx api | head -n1 | cut -d: -f1) ))
   while [ "$i" -lt "$n" ]; do
-    t=${words[$i]}
+    t=${words[$i]}; m=""
     case "$t" in
-      -X|--method) i=$((i + 1)); case "${words[$i]:-}" in [Gg][Ee][Tt]) write=-1 ;; *) write=1 ;; esac ;;
-      -X*|--method=*) case "${t#-X}" in *[Gg][Ee][Tt]) write=-1 ;; *) write=1 ;; esac ;;
-      -f|-F|--field|--raw-field|--input) [ "$write" = -1 ] || write=1; i=$((i + 1)) ;;
-      -f*|-F*|--field=*|--raw-field=*|--input=*) [ "$write" = -1 ] || write=1 ;;
+      -X|--method) i=$((i + 1)); m=${words[$i]:-} ;;
+      -X*) m=${t#-X} ;;
+      --method=*) m=${t#--method=} ;;
+      -f|-F|--field|--raw-field|--input) write=1; i=$((i + 1)) ;;
+      -f*|-F*|--field=*|--raw-field=*|--input=*) write=1 ;;
+      -H|--header|-q|--jq|-t|--template|-p|--preview|--cache|--hostname|-R|--repo) i=$((i + 1)) ;;
       -*) ;;
-      *) [ -z "$path" ] && path=$t ;;
+      *) pos+=("$t") ;;
     esac
+    if [ -n "$m" ]; then case "$m" in [Gg][Ee][Tt]) get=1 ;; *) get=0; write=2 ;; esac; fi
     i=$((i + 1))
   done
-  [ "$write" = 1 ] || return 0
-  if grep -Eq '(^|/)(contents|merges|merge-upstream|git/(refs|commits|trees|blobs))(/|$)|/pulls/[^/]+/merge$|/branches/[^/]+/rename$' <<<"$path"; then
-    block "\"$seg\" writes to the repository through GitHub's API, past the git hooks: push a branch and open a pull request instead"
-  fi
+  [ "$write" = 2 ] || { [ "$write" = 1 ] && [ "$get" = 0 ]; } || return 0
+  for t in "${pos[@]+"${pos[@]}"}"; do
+    [ "$t" = __q__ ] && block "\"$seg\" writes through GitHub's API to a path the guard cannot see (in quotes): write the path without quotes"
+    if grep -Eq '(^|/)(contents|merges|merge-upstream|git/(refs|commits|trees|blobs))(/|\?|$)|/pulls/[^/]+/merge/?(\?|$)|/branches/[^/]+/rename/?(\?|$)' <<<"$t"; then
+      block "\"$seg\" writes to the repository through GitHub's API, past the git hooks: push a branch and open a pull request instead"
+    fi
+  done
   return 0
 }
 
@@ -184,7 +192,7 @@ check_cmd() {
       check_push "$seg"
     fi
     grep -Eq '^gh[[:space:]]' <<<"$seg" && check_gh "$seg"
-  done < <(segments "$1")
+  done < <(segments "$(printf '%s' "$1" | sed 's/{owner}/OWNER/g; s/{repo}/REPO/g; s/{branch}/BRANCH/g')")
   return 0
 }
 
