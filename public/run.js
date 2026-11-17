@@ -15,7 +15,7 @@ function bpmKey(info) {
   const keys = [...new Set(vs.map((v) => v[1]).filter(Boolean))];
   return [bpms.length ? `${bpms[0]}${bpms.length > 1 ? `–${bpms[bpms.length - 1]}` : ''} BPM` : '', keys.slice(0, 2).join('/')].filter(Boolean).join(' · ');
 }
-const song = (x) => (x.title ? `<b>${esc(x.title)}</b>${x.artist ? ` — ${esc(x.artist)}` : ''}${x.in_library ? '' : ' <span class="na">not in library</span>'}` : '');
+const song = (x) => (x.title ? `<b>${esc(x.title)}</b>${x.artist ? ` — ${esc(x.artist)}` : ''}${x.in_library ? '' : ' <span class="na">not in library</span>'}${x.blocked ? ` <span class="na blk">blocked: ${esc(x.blocked.label)}</span>` : ''}` : '');
 function songTable(rows, empty) {
   if (!rows.length) return `<p class="empty">${empty}</p>`;
   return `<table><thead><tr><th>#</th><th>Song</th><th>BPM / key</th></tr></thead><tbody>${rows.map((x, i) =>

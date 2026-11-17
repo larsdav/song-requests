@@ -1107,7 +1107,11 @@ async function ruleChange(request, env, ev, b, source) {
     const keys = await ruleKeys(env, request.url, kind, value);
     if (!keys.length) return json({ error: kind === 'artist' ? `No songs by “${label}” in the library.` : `No songs ${kind === 'bucket' ? 'in the genre group' : 'with the genre'} “${label}” in the library.` }, 404);
     if (source === 'couple') {
-      const { results } = await db.prepare(`SELECT title, list FROM must_play WHERE event_id = ? AND item_key IN (SELECT value FROM json_each(?)) LIMIT 1`).bind(ev.id, JSON.stringify(keys)).all();
+      let { results } = await db.prepare(`SELECT title, list FROM must_play WHERE event_id = ? AND item_key IN (SELECT value FROM json_each(?)) LIMIT 1`).bind(ev.id, JSON.stringify(keys)).all();
+      if (!results.length && kind === 'artist') { // typed songs aren't in the rule's keys: match them by the artist typed
+        const typed = await db.prepare('SELECT title, artist, list FROM must_play WHERE event_id = ? AND in_library = 0').bind(ev.id).all();
+        results = typed.results.filter((m) => artistMatches(value, m.artist));
+      }
       if (results.length) return json({ error: `“${results[0].title}” is on your ${results[0].list === 'nice' ? 'Nice to Play' : 'Must Play'} list. Remove it there first.` }, 409);
     }
     await db.batch([
@@ -1193,21 +1197,40 @@ function timeline(plan) {
   return out;
 }
 const EMPTY_MOMENT = { title: '', artist: '', key: '', in_library: 0, note: '', choice: '', time: '', skip: 0 };
+// What blocks a song on the couple's lists or in a moment, if anything: { by: 'dj' | 'couple', label } or null.
+// Library songs are matched by key (a blocked song, or a rule's song keys); a typed song (not in the library) by
+// its artist against artist rules (its genre is unknown). Couples are refused when they cause a conflict; the DJ's
+// blocks win, so a song the DJ blocks stays on the couple's list, marked, and nothing conflicts silently.
+function blockedBy(dnp, rules) {
+  const byKey = new Map(dnp.map((d) => [d.key, d]));
+  const sets = rules.map((r) => ({ r, keys: new Set(typeof r.keys === 'string' ? JSON.parse(r.keys || '[]') : r.keys || []) }));
+  const who = (source) => (source === 'couple' ? 'couple' : 'dj');
+  return (item) => {
+    if (item.key && item.in_library && byKey.has(item.key)) return { by: who(byKey.get(item.key).source), label: 'Do Not Play' };
+    for (const { r, keys } of sets) {
+      const hit = item.in_library ? keys.has(item.key) : r.kind === 'artist' && artistMatches(r.value, item.artist);
+      if (hit) return { by: who(r.source), label: ruleLabel(r) };
+    }
+    return null;
+  };
+}
 const momentList = (plan) => timeline(plan).map((m) => ({ ...m, ...EMPTY_MOMENT, ...(plan.moments[m.id] || {}) }));
 async function planData(env, ev) {
   const db = env.DB;
   const [must, dnp, rules, played] = await db.batch([
     db.prepare('SELECT item_key AS key, title, artist, in_library, note, source, list, created_at, played_at FROM must_play WHERE event_id = ? ORDER BY created_at ASC').bind(ev.id),
     db.prepare('SELECT song_key AS key, title, artist, source, created_at FROM do_not_play WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id),
-    db.prepare('SELECT kind, value, label, source, n, created_at FROM dnp_rules WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id),
+    db.prepare('SELECT kind, value, label, source, n, keys, created_at FROM dnp_rules WHERE event_id = ? ORDER BY created_at DESC').bind(ev.id),
     db.prepare(`SELECT song_key AS key, title, artist, updated_at AS at FROM requests WHERE event_id = ? AND status IN ('played', 'playing') ORDER BY updated_at ASC`).bind(ev.id),
   ]);
   const plan = readPlan(ev);
+  const blockOf = blockedBy(dnp.results, rules.results);
+  const rulesOut = rules.results.map(({ keys, ...r }) => r); // the song keys stay on the server
   // A list song counts as played when the DJ ticked it, or when it went through the queue as a request.
   const reqAt = new Map(played.results.map((r) => [r.key, r.at]));
-  const items = must.results.map((m) => ({ ...m, played_at: m.played_at || reqAt.get(m.key) || 0 }));
-  return { must: items.filter((m) => m.list !== 'nice'), nice: items.filter((m) => m.list === 'nice'), dnp: dnp.results, rules: rules.results, played: played.results,
-    rules_rev: Number(ev.rules_rev || 0), moments: momentList(plan), other: plan.other, intros: plan.intros, custom_max: PLAN_LIMITS.custom,
+  const items = must.results.map((m) => ({ ...m, played_at: m.played_at || reqAt.get(m.key) || 0, blocked: blockOf(m) }));
+  return { must: items.filter((m) => m.list !== 'nice'), nice: items.filter((m) => m.list === 'nice'), dnp: dnp.results, rules: rulesOut, played: played.results,
+    rules_rev: Number(ev.rules_rev || 0), moments: momentList(plan).map((m) => ({ ...m, blocked: m.title ? blockOf(m) : null })), other: plan.other, intros: plan.intros, custom_max: PLAN_LIMITS.custom,
     guest_requests: guestMode(ev), guest_requests_by: ev.guest_requests_by || '', clean: !!ev.clean_only, plan_lock: ev.plan_lock || '', locked: planLocked(ev) };
 }
 // Couple view: event basics + their lists. No guest requests, guest names or notes, or DJ data.
@@ -1275,7 +1298,7 @@ async function planMust(request, env, ev) {
     if (n >= PLAN_MAX_ITEMS) return json({ error: `Up to ${PLAN_MAX_ITEMS} ${listName} songs` }, 400);
   }
   if (blocked.results.length) return json({ error: 'That song is on the Do Not Play list. Remove it there first.' }, 409);
-  const rule = item.in_library ? ruleFor(rules.results, r.vs) : null;
+  const rule = ruleFor(rules.results, r.vs); // typed songs too: an artist rule matches them by the artist typed
   if (rule) return json({ error: `That song is blocked by the Do Not Play rule “${ruleLabel(rule)}”. Remove the rule first.` }, 409);
   await db.batch([
     db.prepare(`INSERT INTO must_play (event_id, item_key, title, artist, in_library, note, source, created_at, list) VALUES (?, ?, ?, ?, ?, ?, 'couple', ?, ?)
@@ -1585,16 +1608,18 @@ async function exportPlaylist(request, env, ev) {
   if (format === 'm3u8') {
     const lines = ['#EXTM3U', `#PLAYLIST:${name}`];
     for (const x of items) {
-      if (x.path) lines.push(`#EXTINF:${x.seconds || -1},${line(x)}`, x.path);
+      // a song the DJ blocked never loads into the DJ software, but stays listed so nothing is dropped silently
+      if (x.blocked) lines.push(`# BLOCKED (${x.blocked.label}): ${line(x)}`);
+      else if (x.path) lines.push(`#EXTINF:${x.seconds || -1},${line(x)}`, x.path);
       else lines.push(`# NOT FOUND (${x.in_library ? 'no file location in the library upload' : 'not in library'}): ${line(x)}`);
     }
     body = lines.join('\r\n') + '\r\n'; type = 'audio/x-mpegurl; charset=utf-8';
   } else if (format === 'csv') {
-    const rows = [['Section', '#', 'Time', 'Moment', 'Title', 'Artist', 'Version', 'BPM', 'Key', 'Note', 'In library', 'File location']];
+    const rows = [['Section', '#', 'Time', 'Moment', 'Title', 'Artist', 'Version', 'BPM', 'Key', 'Note', 'In library', 'File location', 'Blocked']];
     const n = {};
     for (const x of items) {
       n[x.section] = (n[x.section] || 0) + 1;
-      rows.push([x.section, n[x.section], clock(x.time || ''), x.moment || '', x.title, x.artist, x.file, x.bpm, x.mkey, x.note || '', x.in_library ? 'yes' : 'no', x.path]);
+      rows.push([x.section, n[x.section], clock(x.time || ''), x.moment || '', x.title, x.artist, x.file, x.bpm, x.mkey, x.note || '', x.in_library ? 'yes' : 'no', x.path, x.blocked ? x.blocked.label : '']);
     }
     body = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'; type = 'text/csv; charset=utf-8';
   } else {
@@ -1602,12 +1627,12 @@ async function exportPlaylist(request, env, ev) {
     let sec = '';
     for (const x of items) {
       if (x.section !== sec) { if (sec) out.push(''); sec = x.section; out.push(sec.toUpperCase()); }
-      out.push(`${x.moment ? `${x.time ? clock(x.time) + ' ' : ''}${x.moment}: ` : ''}${line(x)}${x.in_library ? '' : ' (not in library)'}`);
+      out.push(`${x.moment ? `${x.time ? clock(x.time) + ' ' : ''}${x.moment}: ` : ''}${line(x)}${x.in_library ? '' : ' (not in library)'}${x.blocked ? ` (BLOCKED: ${x.blocked.label})` : ''}`);
     }
     body = out.join('\r\n') + '\r\n'; type = 'text/plain; charset=utf-8';
   }
   return new Response(body, { headers: { 'content-type': type, 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${base}.${ext}"`,
-    'x-found': String(items.filter((x) => x.path).length), 'x-total': String(items.length) } });
+    'x-found': String(items.filter((x) => x.path && !x.blocked).length), 'x-total': String(items.length) } });
 }
 
 function csvCell(v) {

@@ -691,10 +691,12 @@ document.addEventListener('click', async (e) => {
 });
 
 // ---------- must play (couple's planning) ----------
+// a couple's song that a block also hits: the block wins, but the DJ sees both
+const blockTag = (m, where) => (m.blocked ? `<span class="blocked-note">⛔ Blocked (${esc(m.blocked.label)}${m.blocked.by === 'couple' ? ', the couple\'s' : ''}) and also ${where}</span>` : '');
 function mustRow(m, icon) {
   const at = playedAt(m);
   return `<li class="item${at ? ' done-item' : ''}"><div class="meta"><div class="t">${icon} ${esc(m.title)}${at ? `<span class="tag played">✓ played ${esc(new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span>` : ''}${m.in_library ? '' : '<span class="tag free">not in library</span>'}${m.source === 'couple' ? '<span class="tag couple">couple</span>' : ''}</div>
-      <div class="a">${esc(m.artist || '—')}</div>${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
+      <div class="a">${esc(m.artist || '—')}</div>${blockTag(m, m.list === 'nice' ? 'on Nice to Play' : 'on Must Play')}${m.in_library ? verChip(m.key) : ''}${m.note ? `<div class="notes"><div>📝 ${esc(m.note)}</div></div>` : ''}</div>
       <div class="acts">${m.played_at ? `<button class="btn ghost" data-must="unplay" data-key="${esc(m.key)}">↩ Not played</button>`
         : at ? '' : `<button class="btn play" data-must="played" data-key="${esc(m.key)}">✓ Played</button>`}<button class="btn ghost" data-must="remove" data-key="${esc(m.key)}">Remove</button></div></li>`;
 }
@@ -712,7 +714,7 @@ function renderMust() {
     const has = m.title || m.note || m.choice;
     const ch = m.choice ? ({ yes: 'Yes', no: 'No', more: 'Tell me more' })[m.choice] : '';
     if (m.skip) return `<div class="skip"><b>${esc(m.label)}</b>Not doing this</div>`;
-    return `<div class="${has || m.time ? '' : 'empty'}">${m.time ? `<span class="tm">${esc(clock(m.time))}</span>` : ''}<b>${esc(m.label)}${m.custom ? ' · their item' : ''}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
+    return `<div class="${has || m.time ? '' : 'empty'}">${m.time ? `<span class="tm">${esc(clock(m.time))}</span>` : ''}<b>${esc(m.label)}${m.custom ? ' · their item' : ''}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}${blockTag(m, 'in a moment')}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
   }).join('');
   const intros = plan.intros || [];
   $('introPanel').hidden = !intros.length;
