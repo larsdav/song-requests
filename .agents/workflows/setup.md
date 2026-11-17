@@ -36,7 +36,10 @@ left stubs for the parts that depend on this repo. Make those true. Only write d
    code; nothing a linter already enforces.
 
 6. **CI**: if no workflow already runs the same checks on pull requests, keep `.github/workflows/agents-check.yml`;
-   otherwise delete it.
+   otherwise delete it. `automerge.yml` lists the CI workflows it waits for (from their `name:` lines): check the list.
+   In `after-deploy.yml`, set the branch that deploys and put the live app's address in `LIVE_URLS` (a public page or
+   the sign-in redirect; one GET, status only). If the host does not report a check on deployed commits (Workers Builds
+   does), say so in the report.
 
 7. **Agent adapters**: finish any "TO DO" lines `install.sh` printed for the adapters it wrote (an existing settings
    file it did not overwrite). Add this repo's test and build commands to each adapter's list of commands that run

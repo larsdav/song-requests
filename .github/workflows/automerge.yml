@@ -1,0 +1,113 @@
+# Merges a pull request labelled "automerge" into the deploy branch once every check on its latest commit has passed.
+# An agent adds the label after its independent review said ready (.agents/workflows/work-issue.md); a pull request
+# without it is left alone, and a push after the label was added takes it off again (the new commits were not
+# reviewed). Merging deploys. It never merges a draft, one labelled "hold", one from a fork, one into another branch,
+# or one that changes what the owner should see first (HOLD_PATHS: dependencies, database schema and migrations, deploy
+# config and scripts, secrets files, the agents' own rules, these workflows): it comments on those and leaves them.
+# GitHub runs only the copy on the default branch, and it never checks out pull request code. Delete it to merge by
+# hand. Installed by the factory, which filled in `workflows:` and DEPLOY from this repo; edit it freely.
+name: automerge
+on:
+  workflow_run:
+    workflows: ["Tests"]   # this repo's CI workflows (their name: lines). Every check must pass, not only these.
+    types: [completed]
+  check_suite:            # checks from other apps (a preview build) that finish after CI
+    types: [completed]
+  pull_request_target:    # the label added or removed after CI finished, or new commits pushed
+    types: [labeled, unlabeled, synchronize, ready_for_review, reopened]
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: read
+concurrency:   # a push gets its own group, so another event can never cancel the run that takes the label off
+  group: automerge-${{ github.event.workflow_run.head_branch || github.event.check_suite.head_branch || github.event.pull_request.head.ref }}-${{ (github.event.action == 'synchronize' || github.event.action == 'reopened') && 'push' || 'merge' }}
+jobs:
+  automerge:
+    if: >-
+      (github.event_name == 'workflow_run' && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push') && github.event.workflow_run.conclusion == 'success') ||
+      github.event_name == 'check_suite' ||
+      github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      EVENT: ${{ github.event_name }}
+      ACTION: ${{ github.event.action }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha || github.event.pull_request.head.sha }}
+      BRANCH: ${{ github.event.workflow_run.head_branch || github.event.check_suite.head_branch || github.event.pull_request.head.ref }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      LABELS_AT_PUSH: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+      DEPLOY: 'main'
+      # the CI workflows that must have run and passed on the commit, one per line (the same as `workflows:` above)
+      CI_NAMES: |
+        Tests
+      HOLD_PATHS: '(^|/)migrations?/|(^|/)schema\.sql$|(^|/)wrangler[^/]*\.(toml|json|jsonc)$|(^|/)package(-lock)?\.json$|(^|/)(pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$|(^|/)\.dev\.vars|(^|/)\.env|deploy[^/]*$|^\.agents/|^\.claude/|^\.github/|^(agents|claude)\.md$'
+    steps:
+      - name: Merge when everything passed
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request_target ]; then
+            # the pull request is the one in the event; one from a fork is never touched
+            [ "$PR_HEAD_REPO" = "$REPO" ] || { echo "#$PR_NUMBER comes from a fork."; exit 0; }
+            if [ "$ACTION" = synchronize ] || [ "$ACTION" = reopened ]; then
+              # commits pushed while the label was on (or while the pull request was closed) were not reviewed: take it
+              # off, by the labels as they were at that moment; if that fails for any reason but "already gone", fail
+              if jq -e 'index("automerge")' <<<"$LABELS_AT_PUSH" >/dev/null; then
+                if ! out=$(gh api -X DELETE "repos/$REPO/issues/$PR_NUMBER/labels/automerge" --silent 2>&1); then
+                  grep -q 'HTTP 404' <<<"$out" || { echo "Could not take the automerge label off #$PR_NUMBER: $out"; exit 1; }
+                fi
+                gh pr comment "$PR_NUMBER" -R "$REPO" --body "I took the \`automerge\` label off: the pull request was pushed to or reopened after it went on, and that may not have been reviewed. Add it again once it is."
+              fi
+              exit 0
+            fi
+            pr=$(gh api "repos/$REPO/pulls/$PR_NUMBER")
+          else
+            # the open pull request from this branch of this repository into the deploy branch
+            b=$(jq -rn --arg b "$BRANCH" '$b | @uri'); d=$(jq -rn --arg d "$DEPLOY" '$d | @uri')
+            pr=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$b&base=$d" --jq '.[0] // empty')
+          fi
+          [ -n "$pr" ] || { echo "No open pull request from $BRANCH into $DEPLOY."; exit 0; }
+          num=$(jq -r .number <<<"$pr")
+          labelled() { jq -e --arg l "$1" '.labels[] | select(.name == $l)' <<<"$pr" >/dev/null; }
+          [ "$(jq -r .state <<<"$pr")" = open ] || { echo "#$num is not open."; exit 0; }
+          [ "$(jq -r .base.ref <<<"$pr")" = "$DEPLOY" ] || { echo "#$num does not go into $DEPLOY."; exit 0; }
+          [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$REPO" ] || { echo "#$num comes from a fork."; exit 0; }
+          [ "$(jq -r .head.sha <<<"$pr")" = "$SHA" ] || { echo "#$num has newer commits; their checks decide."; exit 0; }
+          [ "$(jq -r .draft <<<"$pr")" = false ] || { echo "#$num is a draft."; exit 0; }
+          labelled automerge || { echo "#$num is not labelled automerge."; exit 0; }
+          if labelled hold; then echo "#$num is labelled hold."; exit 0; fi
+          # proof that CI ran: every CI workflow has run on this very commit, and every run of it (one per event, say
+          # push and pull_request; a re-run updates its own run) finished and passed
+          runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+            --jq '.workflow_runs[] | [.name, .status, (.conclusion // "")] | @tsv')
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            mine=$(awk -F'\t' -v n="$name" '$1 == n' <<<"$runs")
+            [ -n "$mine" ] || { echo "#$num: $name has not run on ${SHA:0:7} yet (a paths or branches filter keeps it from running? then merge by hand)."; exit 0; }
+            if awk -F'\t' '$2 != "completed" || $3 != "success"' <<<"$mine" | grep -q .; then
+              echo "#$num: $name has a run on ${SHA:0:7} that is still going or did not pass."; exit 0
+            fi
+          done <<<"$CI_NAMES"
+          # and every other check run and status on the commit has finished and passed
+          open=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.name != "automerge") | select(.status != "completed" or ((.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral") | not)) | .name' | wc -l)
+          [ "$open" -eq 0 ] || { echo "#$num: $open check(s) still running or not passed."; exit 0; }
+          bad=$(gh api "repos/$REPO/commits/$SHA/status?per_page=100" --jq '[.statuses[] | select(.state != "success")] | length')
+          [ "$bad" -eq 0 ] || { echo "#$num: $bad commit status(es) not passed."; exit 0; }
+          # changes the owner should see before they go live (a rename counts by its old name too)
+          held=$(gh api --paginate "repos/$REPO/pulls/$num/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
+            | grep -iE "$HOLD_PATHS" | sort -u || true)
+          if [ -n "$held" ]; then
+            echo "#$num changes: $held"
+            mark='<!-- automerge: held -->'
+            if ! gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' | grep -qF "$mark"; then
+              printf '%s\nNot merged automatically: this pull request changes files to look at before they go live:\n\n%s\n\nMerge it yourself when ready.\n' \
+                "$mark" "$(sed 's/^/- `/; s/$/`/' <<<"$held")" | gh pr comment "$num" -R "$REPO" -F -
+            fi
+            exit 0
+          fi
+          gh pr merge "$num" -R "$REPO" --merge --match-head-commit "$SHA"
+          echo "Merged #$num."

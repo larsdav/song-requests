@@ -1,0 +1,59 @@
+# After each deploy: the hosting service reports a check on the commit it deployed (Cloudflare Workers Builds:
+# "Workers Builds: <name>"). If that failed, or an address in LIVE_URLS does not answer, this opens an issue labelled
+# "deploy", so a broken deploy is seen even when nobody watched the merge. It only reads: one GET per address, status
+# code only; nothing is written, and nothing from the reply is logged. GitHub runs only the copy on the default branch.
+# Installed by the factory; edit it freely.
+name: after-deploy
+on:
+  check_run:
+    types: [completed]
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+jobs:
+  check:
+    if: startsWith(github.event.check_run.name, 'Workers Builds') && github.event.check_run.check_suite.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.event.check_run.head_sha }}
+      RESULT: ${{ github.event.check_run.conclusion }}
+      DETAILS: ${{ github.event.check_run.details_url }}
+      NAME: ${{ github.event.check_run.name }}
+      # live addresses to load after a deploy, space-separated; a redirect to a sign-in page counts as up
+      LIVE_URLS: 'https://song-requests.therealdavidlarsen.workers.dev/'
+    steps:
+      - name: Check the deploy and the live app
+        run: |
+          set -uo pipefail
+          problems=()
+          case "$RESULT" in
+            success|neutral|skipped|cancelled|stale) ;;   # cancelled: a newer push replaced this build
+            *) problems+=("- $NAME: $RESULT ([build log]($DETAILS))") ;;
+          esac
+          if [ "${#problems[@]}" -eq 0 ] && [ -n "$LIVE_URLS" ]; then
+            sleep 20   # let the new version take traffic
+            for u in $LIVE_URLS; do
+              code=000
+              for try in 1 2 3; do
+                code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$u" || true)
+                case "$code" in 2??|3??|401|403) break ;; esac
+                [ "$try" = 3 ] || sleep 20
+              done
+              case "$code" in 2??|3??|401|403) echo "$u: $code" ;; *) problems+=("- $u answered $code after the deploy") ;; esac
+            done
+          fi
+          [ "${#problems[@]}" -gt 0 ] || { echo "Deploy of ${SHA:0:7} looks fine."; exit 0; }
+          list=$(printf '%s\n' "${problems[@]}")
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[0] | if . then "#\(.number) \(.title)" else "" end' || true)
+          title="Deploy problem after ${SHA:0:7}"
+          body=$(printf 'The deploy of %s%s has a problem:\n\n%s\n\nCheck the app, then fix forward or revert the merge (README: rollback).' "$SHA" "${pr:+ ($pr)}" "$list")
+          gh label create deploy -R "$REPO" --color B60205 --description "A deploy or the live app failed" 2>/dev/null || true
+          # a re-run of the same deploy adds to its issue instead of opening another
+          existing=$(TITLE=$title gh api "repos/$REPO/issues?state=open&labels=deploy&per_page=100" --jq '.[] | select(.title == env.TITLE) | .number' 2>/dev/null | head -n1 || true)
+          if [ -n "$existing" ]; then gh issue comment "$existing" -R "$REPO" --body "$body"
+          else gh issue create -R "$REPO" --title "$title" --label deploy --body "$body"; fi
+          exit 1
