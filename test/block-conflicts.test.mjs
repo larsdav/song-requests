@@ -14,7 +14,8 @@ import { groupKey } from '../public/lib/songs.js';
 const root = new URL('..', import.meta.url).pathname;
 const PW = 'test-password';
 let mf, token;
-const SONGS = [['Friends in Low Places', 'Garth Brooks'], ['Treasure', 'Bruno Mars'], ['Marry You', 'Bruno Mars'], ['Wagon Wheel', 'Darius Rucker'], ['Shout', 'The Isley Brothers']];
+const SONGS = [['Friends in Low Places', 'Garth Brooks'], ['Treasure', 'Bruno Mars'], ['Marry You', 'Bruno Mars'], ['Wagon Wheel', 'Darius Rucker'], ['Shout', 'The Isley Brothers'],
+  ['Crazy Train', 'Ozzy Osbourne', '138|Am|1980|Heavy Metal|290']];
 const K = SONGS.map(([t, a]) => groupKey(t, a));
 
 async function req(path, { method = 'GET', body, dj = true } = {}) {
@@ -52,8 +53,10 @@ test('a typed song by a blocked artist is refused on Must Play and Nice to Play,
     assert.equal(typed.status, 409, `${list}: ${JSON.stringify(typed.j)}`);
     assert.equal(typed.j.error, lib.j.error);
   }
-  // a featured credit or "The" makes no difference; an unrelated typed song is fine
+  // a featured credit or a leading "The" makes no difference; an unrelated typed song is fine
   assert.equal((await plan(ev, '/must', { title: 'Standing Outside the Fire', artist: 'Garth Brooks feat. Nobody', list: 'must' })).status, 409);
+  assert.equal((await plan(ev, '/dnp', { rule: 'artist', value: 'Isley Brothers' })).status, 200);
+  assert.equal((await plan(ev, '/must', { title: 'Twist and Shout (live)', artist: 'The Isley Brothers', list: 'nice' })).status, 409);
   assert.equal((await plan(ev, '/must', { title: 'Our Song (Live)', artist: 'The Probes', list: 'must' })).status, 200);
 });
 
@@ -98,6 +101,22 @@ test("when the DJ blocks what the couple asked for, the block is added and the s
   assert.equal(find(after.must, 'Treasure').blocked, null);
   assert.equal(find(after.nice, 'Wagon Wheel').blocked, null);
   assert.equal(after.moments.find((m) => m.id === 'first_dance').blocked, null);
+});
+
+test('a DJ genre block marks a library song on the list; the exports say so instead of loading it', async () => {
+  const ev = await newEvent('DJ Genre');
+  await plan(ev, '/must', { key: K[5], list: 'must' });                                               // Crazy Train, Heavy Metal
+  await plan(ev, '/must', { key: K[3], list: 'must' });                                               // Wagon Wheel: no genre
+  assert.equal((await req(`/api/dj/events/${ev.id}/dnp`, { method: 'POST', body: { rule: 'genre', value: 'Heavy Metal' } })).status, 200);
+  const c = (await plan(ev)).j;
+  assert.deepEqual(find(c.must, 'Crazy Train').blocked, { by: 'dj', label: 'Genre: Heavy Metal' });
+  assert.equal(find(c.must, 'Wagon Wheel').blocked, null);
+  const get = async (format) => (await mf.dispatchFetch(`http://sr.test/api/dj/events/${ev.id}/playlist?list=must&format=${format}`, { headers: { authorization: 'Bearer ' + token } })).text();
+  const m3u = await get('m3u8');
+  assert.match(m3u, /# BLOCKED \(Genre: Heavy Metal\): Ozzy Osbourne - Crazy Train/);
+  assert.ok(!m3u.includes('#EXTINF:290,Ozzy Osbourne - Crazy Train'), 'a blocked song is not a playable entry');
+  assert.match(await get('csv'), /Crazy Train,Ozzy Osbourne,.*,Genre: Heavy Metal\r\n/);
+  assert.match(await get('txt'), /Ozzy Osbourne - Crazy Train \(BLOCKED: Genre: Heavy Metal\)/);
 });
 
 test('a moment song the couple picks while it is blocked is marked, not refused', async () => {

@@ -72,7 +72,7 @@ import { libSongs, leadArtist, leadCredit, MOMENTS } from '/lib/songs.js';
   const dis = () => (readOnly ? 'disabled' : '');
 
   // a list or moment song that a block also hits: the DJ's block wins, so say so plainly
-  const blockTag = (m) => (m.blocked ? `<div class="blocked-note">⛔ ${m.blocked.by === 'dj' ? `Blocked by your DJ (${esc(m.blocked.label)}). Ask them if you'd still like it.` : `Blocked by your ${esc(m.blocked.label)} block`}</div>` : '');
+  const blockTag = (m) => (m.blocked ? `<div class="blocked-note">⛔ ${m.blocked.by === 'dj' ? `Blocked by your DJ (${esc(m.blocked.label)}). Ask them if you'd still like it.` : `Also on your Do Not Play (${esc(m.blocked.label)})`}</div>` : '');
   function itemRow(m, list) {
     const icon = list === 'nice' ? '🙂' : '⭐';
     return `<li class="item" style="flex-wrap:wrap"><div class="meta" style="flex:1"><div class="t">${icon} ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}${m.source === 'dj' ? '<span class="tag">added by your DJ</span>' : ''}</div><div class="a">${esc(m.artist || '')}</div>${blockTag(m)}

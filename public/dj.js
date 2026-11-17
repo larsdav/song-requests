@@ -714,7 +714,7 @@ function renderMust() {
     const has = m.title || m.note || m.choice;
     const ch = m.choice ? ({ yes: 'Yes', no: 'No', more: 'Tell me more' })[m.choice] : '';
     if (m.skip) return `<div class="skip"><b>${esc(m.label)}</b>Not doing this</div>`;
-    return `<div class="${has || m.time ? '' : 'empty'}">${m.time ? `<span class="tm">${esc(clock(m.time))}</span>` : ''}<b>${esc(m.label)}${m.custom ? ' · their item' : ''}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}${blockTag(m, 'a moment')}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
+    return `<div class="${has || m.time ? '' : 'empty'}">${m.time ? `<span class="tm">${esc(clock(m.time))}</span>` : ''}<b>${esc(m.label)}${m.custom ? ' · their item' : ''}</b>${ch ? `${esc(ch)}<br>` : ''}${m.title ? `🎵 ${esc(m.title)}${m.artist ? ` — ${esc(m.artist)}` : ''}${m.in_library ? '' : ' <span class="tag free">not in library</span>'}${blockTag(m, 'in a moment')}` : (has ? '' : '—')}${m.note ? `<div class="muted">📝 ${esc(m.note)}</div>` : ''}</div>`;
   }).join('');
   const intros = plan.intros || [];
   $('introPanel').hidden = !intros.length;

@@ -1608,16 +1608,18 @@ async function exportPlaylist(request, env, ev) {
   if (format === 'm3u8') {
     const lines = ['#EXTM3U', `#PLAYLIST:${name}`];
     for (const x of items) {
-      if (x.path) lines.push(`#EXTINF:${x.seconds || -1},${line(x)}`, x.path);
+      // a song the DJ blocked never loads into the DJ software, but stays listed so nothing is dropped silently
+      if (x.blocked) lines.push(`# BLOCKED (${x.blocked.label}): ${line(x)}`);
+      else if (x.path) lines.push(`#EXTINF:${x.seconds || -1},${line(x)}`, x.path);
       else lines.push(`# NOT FOUND (${x.in_library ? 'no file location in the library upload' : 'not in library'}): ${line(x)}`);
     }
     body = lines.join('\r\n') + '\r\n'; type = 'audio/x-mpegurl; charset=utf-8';
   } else if (format === 'csv') {
-    const rows = [['Section', '#', 'Time', 'Moment', 'Title', 'Artist', 'Version', 'BPM', 'Key', 'Note', 'In library', 'File location']];
+    const rows = [['Section', '#', 'Time', 'Moment', 'Title', 'Artist', 'Version', 'BPM', 'Key', 'Note', 'In library', 'File location', 'Blocked']];
     const n = {};
     for (const x of items) {
       n[x.section] = (n[x.section] || 0) + 1;
-      rows.push([x.section, n[x.section], clock(x.time || ''), x.moment || '', x.title, x.artist, x.file, x.bpm, x.mkey, x.note || '', x.in_library ? 'yes' : 'no', x.path]);
+      rows.push([x.section, n[x.section], clock(x.time || ''), x.moment || '', x.title, x.artist, x.file, x.bpm, x.mkey, x.note || '', x.in_library ? 'yes' : 'no', x.path, x.blocked ? x.blocked.label : '']);
     }
     body = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'; type = 'text/csv; charset=utf-8';
   } else {
@@ -1625,12 +1627,12 @@ async function exportPlaylist(request, env, ev) {
     let sec = '';
     for (const x of items) {
       if (x.section !== sec) { if (sec) out.push(''); sec = x.section; out.push(sec.toUpperCase()); }
-      out.push(`${x.moment ? `${x.time ? clock(x.time) + ' ' : ''}${x.moment}: ` : ''}${line(x)}${x.in_library ? '' : ' (not in library)'}`);
+      out.push(`${x.moment ? `${x.time ? clock(x.time) + ' ' : ''}${x.moment}: ` : ''}${line(x)}${x.in_library ? '' : ' (not in library)'}${x.blocked ? ` (BLOCKED: ${x.blocked.label})` : ''}`);
     }
     body = out.join('\r\n') + '\r\n'; type = 'text/plain; charset=utf-8';
   }
   return new Response(body, { headers: { 'content-type': type, 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${base}.${ext}"`,
-    'x-found': String(items.filter((x) => x.path).length), 'x-total': String(items.length) } });
+    'x-found': String(items.filter((x) => x.path && !x.blocked).length), 'x-total': String(items.length) } });
 }
 
 function csvCell(v) {
