@@ -1,5 +1,5 @@
 import { libSongs, checkGuestName, checkNote, searchText, rankSongs } from '/lib/songs.js';
-import { attachForm, checkField, setFieldError, clearFieldError, LIMITS } from '/lib/forms.js';
+import { attachForm, checkField, NETWORK_ERROR, setFieldError, clearFieldError, LIMITS } from '/lib/forms.js';
 import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 
@@ -339,7 +339,7 @@ import { createLive } from '/lib/live.js';
   }
 
   // retried = this is the one automatic retry after a busy-WiFi (per-IP) 429.
-  async function vote(key, note, btn, retried) {
+  async function vote(key, note, btn, retried, fromSheet) {
     if (btn) btn.disabled = true;
     try {
       const r = await fetch(`/api/e/${slug}/vote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, device, note: note || '', name: guestName }) });
@@ -347,7 +347,7 @@ import { createLive } from '/lib/live.js';
       if (r.status === 429 && data.limit === 'ip' && !retried) {
         // Busy venue WiFi: try once more by itself after ~10 s (8-12 s so phones don't retry in lockstep).
         toast(`${data.error} We'll retry for you.`, true);
-        setTimeout(() => vote(key, note, null, true), 8000 + Math.random() * 4000);
+        setTimeout(() => vote(key, note, null, true, fromSheet), 8000 + Math.random() * 4000);
         return;
       }
       if (r.ok) {
@@ -363,7 +363,10 @@ import { createLive } from '/lib/live.js';
         if (data.duplicate) markVoted(key);
         toast(data.error || 'Something went wrong', !data.duplicate);
       }
-    } catch { toast('Network hiccup — try again', true); }
+    } catch {
+      if (fromSheet) { openRequestSheet(key); $('note').value = note || ''; $('noteCount').textContent = String($('note').value.length); setFieldError($('note'), NETWORK_ERROR); }
+      else toast(NETWORK_ERROR, true);
+    }
     await poller.poke(); // immediate refresh after a vote, as before
   }
 
@@ -417,7 +420,7 @@ import { createLive } from '/lib/live.js';
   $('sheetSend').onclick = () => {
     const bad = checkField($('note').value, noteRule);
     if (bad) { setFieldError($('note'), bad); $('note').focus(); return; }
-    const k = pending; close('reqSheet'); if (k) vote(k, $('note').value.trim());
+    const k = pending; close('reqSheet'); if (k) vote(k, $('note').value.trim(), null, false, true);
   };
   $('note').addEventListener('input', () => { clearFieldError($('note')); $('noteCount').textContent = String($('note').value.length); });
   $('tipClose').onclick = () => close('tipSheet');

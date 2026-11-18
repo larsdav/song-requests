@@ -2,6 +2,7 @@ import { parseSongList, libSongs, GUEST_REQUESTS, searchText, rankSongs } from '
 import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 import { attachForm } from '/lib/forms.js';
+import { tryLogin } from '/lib/login.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -170,13 +171,8 @@ async function showMain() {
 const loginForm = attachForm($('loginForm'), { pw: { required: true, empty: 'Enter the password' } }, { formError: $('loginErr') });
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!loginForm.validate()) return; // an empty password is never sent
-  try {
-    const r = await fetch('/api/dj/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.token) { token = j.token; localStorage.setItem('sr_dj_token', token); $('pw').value = ''; showMain(); }
-    else loginForm.formError(j.error || 'Login failed. Try again.');
-  } catch { loginForm.network(); }
+  const t = await tryLogin(loginForm, $('pw').value); // an empty password is never sent
+  if (t) { token = t; localStorage.setItem('sr_dj_token', token); $('pw').value = ''; showMain(); }
 });
 $('logout').onclick = () => showLogin();
 $('logoutAll').onclick = async () => {
