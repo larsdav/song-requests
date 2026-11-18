@@ -40,9 +40,8 @@
   <form id="nameGate" class="namegate" hidden novalidate>
     <h2>👋 First, what's your name?</h2>
     <p class="muted">Your first name goes to the DJ with your requests. Only the DJ sees it, and it's deleted a year after the event.</p>
-    <label for="guestName" class="sr">First name</label>
-    <input id="guestName" maxlength="30" autocomplete="given-name" autocapitalize="words" enterkeyhint="go" placeholder="First name" required>
-    <p class="nameerr" id="nameErr" role="alert"></p>
+    <label for="guestName" class="flabel">First name</label>
+    <input id="guestName" maxlength="30" autocomplete="given-name" autocapitalize="words" enterkeyhint="go" placeholder="First name">
     <button class="btn big" id="nameGo">Start requesting 🎶</button>
   </form>
 
@@ -114,16 +113,16 @@
     <h3 id="askHead">🙋 Ask the DJ for a song</h3>
     <p class="a">It's not in the DJ's library yet. They'll see your ask and let you know here.</p>
     <label for="askTitle">Song</label>
-    <input id="askTitle" class="askin" maxlength="120" placeholder="Song title" autocomplete="off" required>
+    <input id="askTitle" class="askin" maxlength="120" placeholder="Song title" autocomplete="off">
     <label for="askArtist">Artist</label>
     <input id="askArtist" class="askin" maxlength="120" placeholder="Artist (helps the DJ find it)" autocomplete="off">
     <label for="askNote">Note for the DJ (optional)</label>
     <textarea id="askNote" maxlength="120" placeholder="e.g. The live version, for my sister 💛"></textarea>
-    <p class="err" id="askErr" role="alert"></p>
     <div class="row">
       <button class="btn ghost" id="askCancel" type="button">Cancel</button>
       <button class="btn" id="askSend">Send to the DJ 🙋</button>
     </div>
+    <p class="formerr" id="askErr" role="alert"></p>
   </form>
 </div>
 

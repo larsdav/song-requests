@@ -62,7 +62,11 @@
   .tag{font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle}
   .tag.played{background:#123d30;color:var(--mint)} .tag.skipped{background:#3d1a2a;color:#ffb3cf} .tag.archived{background:var(--line);color:var(--muted)}
   .login{max-width:360px;margin:60px auto;text-align:center}
-  .login input{width:100%;font-size:18px;padding:14px 16px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text);margin:14px 0}
+  .login .flabel{display:block;text-align:left;font-size:13px;color:var(--muted);font-weight:700;margin-top:14px}
+  .login .reqnote{text-align:left;margin:0}
+  .login input + .ferr{margin:-8px 0 12px}
+  body.light{--err:#b3261e}
+  .login input{width:100%;font-size:18px;padding:14px 16px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text);margin:6px 0 14px}
   .live{width:10px;height:10px;border-radius:50%;background:var(--mint);display:inline-block;box-shadow:0 0 8px var(--mint)}
   .live.off{background:var(--red);box-shadow:0 0 8px var(--red)}
   .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:14px}
@@ -147,10 +151,11 @@
     <div class="ball">🎧</div>
     <h1>DJ Booth</h1>
     <form id="loginForm">
-      <input id="pw" type="password" placeholder="DJ password" autocomplete="current-password" required>
+      <label for="pw" class="flabel">Password</label>
+      <input id="pw" type="password" placeholder="DJ password" autocomplete="current-password">
       <button class="btn" style="width:100%;padding:16px;font-size:17px">Unlock</button>
     </form>
-    <p id="loginErr" class="sub" style="color:var(--red);margin-top:10px"></p>
+    <p id="loginErr" class="formerr" role="alert" style="text-align:center;margin-top:10px"></p>
   </div>
 
   <div id="mainView" hidden>
