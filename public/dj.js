@@ -1,6 +1,8 @@
 import { parseSongList, libSongs, GUEST_REQUESTS, searchText, rankSongs } from '/lib/songs.js';
 import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
+import { attachForm, markRequired, RULES, LIMITS, checkField, setFieldError, clearFieldError, NETWORK_ERROR } from '/lib/forms.js';
+import { tryLogin } from '/lib/login.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -166,12 +168,11 @@ async function showMain() {
   ensureLibrary().then(() => { render(); renderMust(); }).catch(() => {}); // for version counts
   updateUnlockChip();
 }
+const loginForm = attachForm($('loginForm'), { pw: { required: true, empty: 'Enter the password' } }, { formError: $('loginErr') });
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const r = await fetch('/api/dj/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) });
-  const j = await r.json().catch(() => ({}));
-  if (r.ok && j.token) { token = j.token; localStorage.setItem('sr_dj_token', token); $('pw').value = ''; showMain(); }
-  else $('loginErr').textContent = j.error || 'Login failed';
+  const t = await tryLogin(loginForm, $('pw').value); // an empty password is never sent
+  if (t) { token = t; localStorage.setItem('sr_dj_token', token); $('pw').value = ''; showMain(); }
 });
 $('logout').onclick = () => showLogin();
 $('logoutAll').onclick = async () => {
@@ -256,12 +257,17 @@ function resetEventForm() {
   $('evLock').value = ''; $('evClean').checked = false; $('evCap').value = '3';
   $('eventFormTitle').textContent = '➕ New event'; $('evSave').textContent = 'Create event'; $('evCancel').hidden = true;
   $('evHint').textContent = "Each event gets its own guest link, QR card, request list and Do Not Play list.";
-  $('planBox').hidden = true;
+  $('planBox').hidden = true; eventForm.clear();
 }
+// Server reasons that are about one field go under it; anything else (a colour is picked, never typed) goes on the form line.
+const EVENT_ROUTES = [[/^Name\b/, 'evName'], [/^Date\b/, 'evDate'], [/link name/i, 'evSlug'], [/^Hashtag/, 'evHashtag'], [/^Welcome line/, 'evWelcome'],
+  [/^Must Play limit/, 'evMustLimit'], [/^Songs per guest/, 'evCap'], [/^Planning deadline/, 'evLock'], [/^Open time/, 'evOpen'], [/^Close time/, 'evClose']];
+const eventForm = attachForm($('eventForm'), RULES.event);
 $('evCancel').onclick = resetEventForm;
 $('evWelcome').addEventListener('input', () => { $('evWelcomeN').textContent = `${$('evWelcome').value.length}/140`; });
 $('eventForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (!eventForm.validate()) return;
   const body = { name: $('evName').value.trim(), date: $('evDate').value, color: $('evNoColor').checked ? '' : $('evColor').value, open: $('evOpen').value, close: $('evClose').value,
     display_name: $('evDisplay').value.trim(), welcome: $('evWelcome').value.trim(), hashtag: $('evHashtag').value.trim(), must_limit: $('evMustLimit').value === '' ? 25 : Number($('evMustLimit').value),
     plan_lock: $('evLock').value, clean: $('evClean').checked, guest_cap: $('evCap').value === '' ? 0 : Number($('evCap').value) };
@@ -279,14 +285,14 @@ $('eventForm').addEventListener('submit', async (e) => {
     if (!editingId) { eventId = j.event.id; sessionStorage.setItem('sr_dj_event', String(eventId)); }
     resetEventForm();
     await loadEvents(); refresh();
-  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  } catch (err) { eventForm.fail(err, EVENT_ROUTES); }
 });
 $('eventList').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-ev]'); if (!b) return;
   const id = Number(b.dataset.id); const ev = events.find((x) => x.id === id); if (!ev) return;
   if (b.dataset.ev === 'open') { eventId = id; sessionStorage.setItem('sr_dj_event', String(id)); renderEventSel(); setTab('queue'); refresh(); return; }
   if (b.dataset.ev === 'edit') {
-    editingId = id;
+    editingId = id; eventForm.clear();
     $('evName').value = ev.name; $('evDate').value = ev.date; $('evSlug').value = ev.slug;
     $('evNoColor').checked = !ev.color; if (ev.color) $('evColor').value = ev.color;
     $('evOpen').value = ev.open_local || ''; $('evClose').value = ev.close_local || '';
@@ -496,16 +502,25 @@ function renderAddResults() {
     return `<li class="item"><div class="meta"><div class="t">${esc(s.title)}${listTag(s.key)}</div><div class="a">${esc(s.artist)}</div></div><div class="acts">${act}</div></li>`;
   }).join('') : '<li class="empty">No match in the library.</li>';
 }
-$('addQ').addEventListener('input', () => { clearTimeout(renderAddResults._t); renderAddResults._t = setTimeout(() => ensureLibrary().then(renderAddResults), 60); });
+// Not a <form>: the search box finds a song, the name is optional. A refusal shows under the search, not in a toast.
+markRequired($('addQ')); // the song is found by searching, so there is nothing to check on submit
+$('addName').addEventListener('input', () => { clearFieldError($('addName')); $('addErr').textContent = ''; });
+$('addQ').addEventListener('input', () => { $('addErr').textContent = ''; clearTimeout(renderAddResults._t); renderAddResults._t = setTimeout(() => ensureLibrary().then(renderAddResults), 60); });
 $('addResults').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-addreq]'); if (!b) return;
+  const bad = checkField($('addName').value, { max: LIMITS.name });
+  if (bad) { setFieldError($('addName'), bad); $('addName').focus(); return; }
+  $('addErr').textContent = '';
   b.disabled = true;
   try {
     const j = await api(`/api/dj/events/${eventId}/request`, { method: 'POST', body: JSON.stringify({ key: b.dataset.addreq, name: $('addName').value.trim() }) });
     toast(j.created ? `➕ Added “${j.song.title}”` : `▲ Vote added to “${j.song.title}”`);
     $('addName').value = '';
     await refresh(); renderAddResults();
-  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); b.disabled = false; }
+  } catch (err) {
+    if (err.message !== 'unauthorized') $('addErr').textContent = err.name === 'TypeError' ? NETWORK_ERROR : err.message;
+    b.disabled = false;
+  }
 });
 
 $('unwrapBtn').onclick = async () => {
@@ -636,20 +651,24 @@ async function loadGenres() {
     $('djGenre').innerHTML = `<option value="">${j.genres.length ? 'Genre or genre group…' : 'No genre tags in the library'}</option>` + genreOptions(j);
   } catch { genresLoaded = false; }
 }
-async function ruleCall(body, ok) {
+async function ruleCall(body, ok, form, id) {
   try {
     const j = await api(`/api/dj/events/${eventId}/dnp`, { method: 'POST', body: JSON.stringify(body) });
     dnpItems = j.items; dnpRules = j.rules; renderDnp(); toast(ok); rulesRev = -1; refresh(); return true;
-  } catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); return false; }
+  } catch (err) { if (form) form.fail(err, [[/./, id]]); else if (err.message !== 'unauthorized') toast(err.message, true); return false; }
 }
+// Every refusal here is about the artist or the genre that was typed, so it goes under that field.
+const artistForm = attachForm($('djArtistForm'), { djArtist: RULES.artist });
+const genreForm = attachForm($('djGenreForm'), { djGenre: RULES.genre });
 $('djArtistForm').addEventListener('submit', async (e) => {
-  e.preventDefault(); const v = $('djArtist').value.trim(); if (!v) return;
-  if (await ruleCall({ rule: 'artist', value: v }, `🚫 Blocked artist: ${v}`)) $('djArtist').value = '';
+  e.preventDefault(); if (!artistForm.validate()) return;
+  const v = $('djArtist').value.trim();
+  if (await ruleCall({ rule: 'artist', value: v }, `🚫 Blocked artist: ${v}`, artistForm, 'djArtist')) $('djArtist').value = '';
 });
 $('djGenreForm').addEventListener('submit', (e) => {
-  e.preventDefault(); const v = $('djGenre').value; if (!v) return;
-  const pick = genrePick(v);
-  ruleCall(pick, `🚫 Blocked ${pick.rule === 'bucket' ? 'genre group' : 'genre'}: ${pick.value}`);
+  e.preventDefault(); if (!genreForm.validate()) return;
+  const pick = genrePick($('djGenre').value);
+  ruleCall(pick, `🚫 Blocked ${pick.rule === 'bucket' ? 'genre group' : 'genre'}: ${pick.value}`, genreForm, 'djGenre');
 });
 $('ruleList').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-rule]'); if (!b) return;
@@ -788,17 +807,22 @@ async function loadDefaults() {
   } catch {}
 }
 $('defaultsPanel').addEventListener('toggle', () => { if ($('defaultsPanel').open) loadDefaults(); });
+const defaultsForm = attachForm($('defaultsForm'), { defCustom: RULES.defCustom });
 $('defaultsForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
+  e.preventDefault(); if (!defaultsForm.validate()) return; $('defSaved').textContent = '';
   const hidden = [...$('defMoments').querySelectorAll('input')].filter((x) => !x.checked).map((x) => x.value);
   const custom = $('defCustom').value.split(',').map((x) => x.trim()).filter(Boolean);
-  try { const j = await api('/api/dj/settings', { method: 'POST', body: JSON.stringify({ plan_defaults: { hidden, custom } }) }); $('defCustom').value = j.plan_defaults.custom.join(', '); toast('💃 Default timeline saved for new events'); }
-  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  try { const j = await api('/api/dj/settings', { method: 'POST', body: JSON.stringify({ plan_defaults: { hidden, custom } }) }); $('defCustom').value = j.plan_defaults.custom.join(', ');
+    // the server trims and caps the list: say what it kept
+    $('defSaved').textContent = j.plan_defaults.custom.length ? `Kept ${j.plan_defaults.custom.length} extra item${j.plan_defaults.custom.length === 1 ? '' : 's'}: ${j.plan_defaults.custom.join(', ')}` : 'No extra items kept.';
+    toast('💃 Default timeline saved for new events'); }
+  catch (err) { defaultsForm.fail(err); }
 });
+const rootForm = attachForm($('rootForm'), { musicRoot: RULES.musicRoot });
 $('rootForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
+  e.preventDefault(); if (!rootForm.validate()) return;
   try { const j = await api('/api/dj/settings', { method: 'POST', body: JSON.stringify({ music_root: $('musicRoot').value }) }); $('musicRoot').value = j.music_root; toast(j.music_root ? 'Music folder saved' : 'Music folder cleared'); }
-  catch (err) { if (err.message !== 'unauthorized') toast(err.message, true); }
+  catch (err) { rootForm.fail(err, [[/folder|path/i, 'musicRoot']]); }
 });
 $('emailTest').onclick = async () => {
   $('emailTest').disabled = true;
@@ -823,7 +847,7 @@ async function loadLibraryStatus() {
 }
 async function parseSelected() {
   const f = $('libFile').files[0];
-  parsed = null; $('libUpload').disabled = true;
+  parsed = null; clearFieldError($('libFile')); $('libErr').textContent = '';
   if (!f) { $('libPreview').textContent = ''; return; }
   const text = await f.text();
   parsed = parseSongList(text, { order: $('libOrder').value });
@@ -832,12 +856,16 @@ async function parseSelected() {
   $('libPreview').innerHTML = parsed.songs.length
     ? `<b>${parsed.songs.length.toLocaleString()}</b> unique tracks found in <b>${esc(f.name)}</b>, <b>${new Set(parsed.songs.map((x) => x.gkey)).size.toLocaleString()}</b> songs once versions are grouped (${parsed.total.toLocaleString()} rows, ${parsed.skipped.length} unreadable lines skipped)${infoN ? `, <b>${infoN.toLocaleString()}</b> with BPM/key/genre info` : ''}. Read as: <b>${esc(parsed.order)}</b>. Check that titles and artists aren't swapped:<ul>${sample}</ul>`
     : `No songs found in ${esc(f.name)}. Expected one “Artist - Title” per line or a CSV with Title and Artist columns.`;
-  $('libUpload').disabled = !parsed.songs.length;
 }
 $('libFile').onchange = parseSelected;
 $('libOrder').onchange = parseSelected;
+markRequired($('libFile'));
 $('libUpload').onclick = async () => {
-  if (!parsed || !parsed.songs.length) return;
+  const f = $('libFile').files[0];
+  const bad = !f ? 'Choose the file to upload (.txt, .csv, .tsv or .json)' : !/\.(txt|csv|tsv|json)$/i.test(f.name) ? 'Use a .txt, .csv, .tsv or .json file'
+    : !parsed ? 'Still reading the file. Try again in a moment.' : !parsed.songs.length ? 'No songs were found in this file. Expected one “Artist - Title” per line, or a CSV with Title and Artist columns.' : '';
+  if (bad) { setFieldError($('libFile'), bad); $('libFile').focus(); return; }
+  $('libErr').textContent = '';
   if (!confirm(`Replace the shared library with ${parsed.songs.length.toLocaleString()} songs?`)) return;
   const bar = $('libProgress'); const fill = bar.firstElementChild;
   bar.hidden = false; fill.style.width = '2%'; $('libUpload').disabled = true;
@@ -855,8 +883,8 @@ $('libUpload').onclick = async () => {
     $('libFile').value = ''; parsed = null; $('libPreview').textContent = '';
     library = null; await ensureLibrary(true);
     loadLibraryStatus();
-  } catch (err) { if (err.message !== 'unauthorized') toast('Upload failed: ' + err.message, true); }
-  finally { setTimeout(() => { bar.hidden = true; fill.style.width = '0'; }, 1200); $('libUpload').disabled = !parsed; }
+  } catch (err) { if (err.message !== 'unauthorized') $('libErr').textContent = err.name === 'TypeError' ? NETWORK_ERROR : `Upload failed: ${err.message}`; }
+  finally { setTimeout(() => { bar.hidden = true; fill.style.width = '0'; }, 1200); $('libUpload').disabled = false; }
 };
 
 ensureLibrary().catch(() => {});

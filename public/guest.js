@@ -1,4 +1,5 @@
-import { libSongs, checkGuestName, searchText, rankSongs } from '/lib/songs.js';
+import { libSongs, checkGuestName, checkNote, searchText, rankSongs } from '/lib/songs.js';
+import { attachForm, checkField, NETWORK_ERROR, setFieldError, clearFieldError, LIMITS } from '/lib/forms.js';
 import { createPoller, guestInterval, GUEST_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 
@@ -102,15 +103,20 @@ import { createLive } from '/lib/live.js';
     $('who').hidden = closed || !guestName;
     $('whoName').textContent = guestName;
   }
-  function askName() {
-    $('guestName').value = guestName; $('nameErr').textContent = '';
+  // Forms use the shared helper (/lib/forms.js): the same rules as the server, checked before anything is sent.
+  const noteRule = { max: LIMITS.note, check: (v) => checkNote(v).error };
+  const nameForm = attachForm($('nameGate'), {
+    guestName: { required: true, empty: 'Please enter your first name.', check: (v) => checkGuestName(v).error },
+  });
+  function askName(why) {
+    $('guestName').value = guestName; nameForm.clear();
     guestName = ''; gate(false);
-    setTimeout(() => $('guestName').focus(), 50);
+    setTimeout(() => { if (why) nameForm.fieldError('guestName', why); else $('guestName').focus(); }, 50);
   }
   $('nameGate').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (!nameForm.validate()) return;
     const r = checkGuestName($('guestName').value);
-    if (r.error) { $('nameErr').textContent = r.error; $('guestName').focus(); return; }
     guestName = r.name; localStorage.setItem(nameKey, guestName);
     gate(!!(event && (event.status !== 'active' || event.requests_off)));
     toast(`Hi ${guestName}! Search for a song 🎶`);
@@ -318,7 +324,7 @@ import { createLive } from '/lib/live.js';
     $('sheetTitle').textContent = s.title;
     $('sheetArtist').textContent = s.artist + (existing ? ` · already has ${existing.votes} vote${existing.votes == 1 ? '' : 's'}` : '');
     $('sheetSend').textContent = existing ? 'Upvote ▲' : 'Request 🎶';
-    $('note').value = ''; $('noteCount').textContent = '0';
+    $('note').value = ''; $('noteCount').textContent = '0'; clearFieldError($('note'));
     open('reqSheet');
     setTimeout(() => $('note').focus({ preventScroll: true }), 250);
   }
@@ -333,7 +339,7 @@ import { createLive } from '/lib/live.js';
   }
 
   // retried = this is the one automatic retry after a busy-WiFi (per-IP) 429.
-  async function vote(key, note, btn, retried) {
+  async function vote(key, note, btn, retried, fromSheet) {
     if (btn) btn.disabled = true;
     try {
       const r = await fetch(`/api/e/${slug}/vote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, device, note: note || '', name: guestName }) });
@@ -341,22 +347,26 @@ import { createLive } from '/lib/live.js';
       if (r.status === 429 && data.limit === 'ip' && !retried) {
         // Busy venue WiFi: try once more by itself after ~10 s (8-12 s so phones don't retry in lockstep).
         toast(`${data.error} We'll retry for you.`, true);
-        setTimeout(() => vote(key, note, null, true), 8000 + Math.random() * 4000);
+        setTimeout(() => vote(key, note, null, true, fromSheet), 8000 + Math.random() * 4000);
         return;
       }
       if (r.ok) {
         markVoted(key);
         if (!maybeTip(data.song.title)) toast(data.created ? `🎉 Requested “${data.song.title}”` : `▲ Upvoted “${data.song.title}”`);
       } else if (data.needName) {
-        toast(data.error, true); askName();
+        askName(data.error);
       } else if (data.badNote) {
         // Note refused: reopen the sheet with what they typed so they can fix it.
-        toast(data.error, true); openRequestSheet(key); $('note').value = note || ''; $('noteCount').textContent = String(($('note').value).length);
+        openRequestSheet(key); $('note').value = note || ''; $('noteCount').textContent = String(($('note').value).length);
+        setFieldError($('note'), data.error);
       } else {
         if (data.duplicate) markVoted(key);
         toast(data.error || 'Something went wrong', !data.duplicate);
       }
-    } catch { toast('Network hiccup — try again', true); }
+    } catch {
+      if (fromSheet) { openRequestSheet(key); $('note').value = note || ''; $('noteCount').textContent = String($('note').value.length); setFieldError($('note'), NETWORK_ERROR); }
+      else toast(NETWORK_ERROR, true);
+    }
     await poller.poke(); // immediate refresh after a vote, as before
   }
 
@@ -372,16 +382,21 @@ import { createLive } from '/lib/live.js';
     if (!b || b.disabled) return;
     const q = $('q').value.trim();
     // "title by artist" / "artist - title" are common; leave splitting to the guest, prefill the title.
-    $('askTitle').value = q.slice(0, 120); $('askArtist').value = ''; $('askNote').value = ''; $('askErr').textContent = '';
+    $('askTitle').value = q.slice(0, 120); $('askArtist').value = ''; $('askNote').value = ''; askForm.clear();
     open('askSheet');
     setTimeout(() => $('askArtist').focus({ preventScroll: true }), 250);
   });
+  const askForm = attachForm($('askForm'), {
+    askTitle: { required: true, empty: 'Type the song title', min: LIMITS.askTitleMin, minMsg: 'Type the song title', max: LIMITS.askTitleMax, check: (v) => checkNote(v).error },
+    askArtist: { max: LIMITS.askArtistMax, check: (v) => checkNote(v).error },
+    askNote: noteRule,
+  }, { formError: $('askErr') });
   $('askCancel').onclick = () => close('askSheet');
   $('askSheet').addEventListener('click', (e) => { if (e.target.id === 'askSheet') close('askSheet'); });
   $('askForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!askForm.validate()) return;
     const title = $('askTitle').value.trim();
-    if (title.length < 2) { $('askErr').textContent = 'Type the song title'; $('askTitle').focus(); return; }
     $('askSend').disabled = true;
     try {
       const r = await fetch(`/api/e/${slug}/ask`, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -394,15 +409,24 @@ import { createLive } from '/lib/live.js';
       } else if (data.inLibrary && data.song) {
         close('askSheet'); toast(data.error);
         $('q').value = data.song.title; renderResults(); openRequestSheet(data.song.key);
-      } else if (data.needName) { close('askSheet'); toast(data.error, true); askName(); }
-      else $('askErr').textContent = data.error || 'Something went wrong';
-    } catch { $('askErr').textContent = 'Network hiccup — try again'; }
+      } else if (data.needName) { close('askSheet'); askName(data.error); }
+      else if (data.badNote) {
+        // the server's reason names no field: put it under the one whose text it refused
+        const id = ['askTitle', 'askArtist', 'askNote'].find((i) => checkNote($(i).value).error === data.error);
+        if (id) askForm.fieldError(id, data.error); else askForm.formError(data.error);
+      }
+      else askForm.formError(data.error || 'Something went wrong. Try again.');
+    } catch { askForm.network(); }
     $('askSend').disabled = false;
   });
   $('sheetCancel').onclick = () => close('reqSheet');
   $('reqSheet').addEventListener('click', (e) => { if (e.target.id === 'reqSheet') close('reqSheet'); });
-  $('sheetSend').onclick = () => { const k = pending; close('reqSheet'); if (k) vote(k, $('note').value.trim()); };
-  $('note').addEventListener('input', () => { $('noteCount').textContent = String($('note').value.length); });
+  $('sheetSend').onclick = () => {
+    const bad = checkField($('note').value, noteRule);
+    if (bad) { setFieldError($('note'), bad); $('note').focus(); return; }
+    const k = pending; close('reqSheet'); if (k) vote(k, $('note').value.trim(), null, false, true);
+  };
+  $('note').addEventListener('input', () => { clearFieldError($('note')); $('noteCount').textContent = String($('note').value.length); });
   $('tipClose').onclick = () => close('tipSheet');
   $('tipLink').addEventListener('click', () => setTimeout(() => close('tipSheet'), 300));
   $('tipSheet').addEventListener('click', (e) => { if (e.target.id === 'tipSheet') close('tipSheet'); });

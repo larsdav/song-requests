@@ -141,6 +141,7 @@ public/                     index.html + guest.js (guest), dj.html + dj.js (DJ b
                             plan.html + plan.js (couple), run.html + run.js (DJ run sheet), card.html, app.css
 public/dj.webmanifest, dj-sw.js, icons/   installable DJ app (PNG icons are base64-inlined by the build)
 public/lib/songs.js         shared parser + song key (browser, Worker and CLI)
+public/lib/forms.js         forms on every page: required marks, field errors, aria (see "Forms")
 public/lib/poll.js          adaptive polling scheduler (guest, big screen, DJ booth)
 public/lib/live.js          live-update WebSocket client (reconnect, debounce, hidden-tab handling)
 schema.sql                  D1 schema (fresh install)
@@ -156,6 +157,34 @@ scripts/build.mjs           inlines public/ into src/assets.gen.js (generated, g
 scripts/import-songs.mjs    CLI library uploader
 data/sample-songs.txt       SAMPLE library
 ```
+
+## Forms
+
+Every form works the same way, through `public/lib/forms.js` and the `.req`, `.reqnote`, `.ferr` and `.formerr`
+styles in `public/app.css` (the DJ booth's login uses the same classes from its own `dj.html`):
+
+- A required field has a `*` after its label (screen readers hear "(required)") and the form says "* required".
+  Optional fields show no mark.
+- Pressing the submit button checks the fields first. If anything is missing or wrong, nothing is sent: each problem
+  is written under its field in plain words, the field gets a red outline, and the cursor goes to the first one.
+  Editing a field clears its message. An optional field is never flagged for being empty, but a value is checked.
+- A refusal from the server is shown next to the form (under the buttons), or under the field it is about; a network
+  failure says "Could not reach the server. Try again." Success keeps its toast.
+- Accessibility: a bad field has `aria-invalid="true"` and `aria-describedby` pointing at its message (`role="alert"`);
+  required fields have `aria-required`. Forms use `novalidate`, so these messages show, not the browser's.
+- The limits the pages check (`LIMITS` in `forms.js`) mirror `src/worker.js`; `test/forms.test.mjs` fails if they drift.
+- To add a field: give the input a `<label for>`, add its rules to the form's `attachForm(form, { id: rules })`, call
+  `validate()` at the top of the submit handler, and show a server reason with `fieldError(id, msg)` or `formError(msg)`.
+
+Every form is covered: the guest page (name, Ask the DJ, request note), the DJ booth (login, event form, add a
+request, block artist and genre, default timeline, music folder, library upload) and the couple's page (add a song,
+typed song, own timeline item, moment notes and times, introductions, notes for the DJ, block artist and genre, guest
+requests). `RULES` in `forms.js` holds the field rules the DJ and couple pages share. Server reasons that are about one
+field (`attachForm(...).fail(err, [[/^Hashtag/, 'evHashtag']])`) show under it; the rest show on the form's own
+`.formerr` line. Controls that are not a `<form>` (the note sheet, add a request, library upload, the inline moment and
+introduction fields) use `setFieldError` and `clearFieldError` directly. `test/forms.test.mjs` checks the rules, the
+mirrored limits against `src/worker.js`, and that every `<form>` in the three pages goes through `attachForm`;
+`test/forms-dom.test.mjs` checks the attributes on a fake page.
 
 ## Continuous integration
 `.github/workflows/test.yml` runs `npm ci && npm test` on every push and pull request. **Every push to `main` deploys** through Cloudflare Workers Builds (`npm run build`, then `npx wrangler deploy`); the tests run in GitHub Actions, not in that build, so check the run is green. `package.json` pins `miniflare` 4 for the tests (wrangler 4.151 bundles the Miniflare 5 beta, whose options changed) and overrides `undici` / `sharp` to patched versions (dev tools only; nothing ships in the Worker).

@@ -117,7 +117,8 @@ h2 .count.full{background:var(--pink);color:#fff}
 .namegate input{width:100%;font:inherit;font-size:20px;text-align:center;padding:16px;border-radius:16px;border:2px solid var(--line);background:var(--bg2);color:var(--text);outline:none}
 .namegate input:focus{border-color:var(--gold)}
 .namegate .btn.big{width:100%;margin-top:12px;padding:16px;font-size:18px}
-.nameerr{color:var(--red);font-size:14px;min-height:18px;margin:8px 0 0}
+.namegate .flabel{display:block;font-size:14px;color:var(--muted);margin:0 0 6px}
+.namegate .reqnote{text-align:center}
 .who{color:var(--muted);font-size:14px;margin:10px 0 0}
 .who b{color:var(--text)}
 .linkbtn{background:none;color:var(--gold);text-decoration:underline;padding:4px 2px;font-size:14px}
@@ -144,7 +145,19 @@ h2 .count.full{background:var(--pink);color:#fff}
 /* Ask the DJ for a song that isn't in the library */
 .sheet .askin{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg);color:var(--text);outline:none;margin:0 0 12px}
 .sheet .askin:focus{border-color:var(--gold)}
-.sheet .err{color:var(--red);font-size:14px;min-height:1em;margin:6px 0 0}
+.sheet .row + .formerr{margin-top:10px}
 .item.askrow{border-style:dashed;background:transparent}
 .item.askrow .t{font-size:15px}
 .badge.asked{color:var(--gold);border-color:color-mix(in srgb,var(--gold) 45%,transparent)}
+
+/* ---- Forms (public/lib/forms.js): required marks, field errors, the form-level error line ---- */
+:root{--err:var(--red)}
+.req{color:var(--err);font-weight:800}
+.reqnote{color:var(--muted);font-size:13px;margin:0 0 10px}
+.ferr,.formerr{color:var(--err);font-size:14px;line-height:1.35;margin:6px 0 0;text-align:left;overflow-wrap:anywhere}
+.formerr:empty{display:none}
+html body [aria-invalid="true"]{border-color:var(--err)!important}
+html body [aria-invalid="true"]:focus{outline:2px solid var(--err);outline-offset:1px}
+.sheet .askin + .ferr{margin:-6px 0 12px}
+.namegate .ferr{text-align:center}
+.grid > .reqnote,.grid > .formerr,.rform > .formerr{grid-column:1/-1}
