@@ -105,7 +105,8 @@ test('blocking, typed songs, timeline items, times and the music folder', () => 
   assert.equal(checkField('18:30', RULES.momentTime), '');
   assert.equal(checkField('/Users/a\u0007b', RULES.musicRoot), 'Remove the special characters from the folder path');
   assert.equal(checkField('', RULES.musicRoot), ''); // empty clears the folder
-  assert.equal(checkField('see www.x.com', RULES.planNote), 'Please leave links out of notes.');
+  // the server only trims these on the couple's page, so the page must not refuse more than it does
+  for (const r of [RULES.planSong, RULES.planArtist, RULES.planNote, RULES.momentNote]) assert.equal(checkField('see www.x.com', r), '');
 });
 
 // Every form in the three pages goes through the helper (issue #18): no form keeps its own variant.

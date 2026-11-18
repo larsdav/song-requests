@@ -503,6 +503,7 @@ function renderAddResults() {
   }).join('') : '<li class="empty">No match in the library.</li>';
 }
 // Not a <form>: the search box finds a song, the name is optional. A refusal shows under the search, not in a toast.
+markRequired($('addQ')); // the song is found by searching, so there is nothing to check on submit
 $('addName').addEventListener('input', () => { clearFieldError($('addName')); $('addErr').textContent = ''; });
 $('addQ').addEventListener('input', () => { $('addErr').textContent = ''; clearTimeout(renderAddResults._t); renderAddResults._t = setTimeout(() => ensureLibrary().then(renderAddResults), 60); });
 $('addResults').addEventListener('click', async (e) => {

@@ -409,8 +409,12 @@ import { createLive } from '/lib/live.js';
       } else if (data.inLibrary && data.song) {
         close('askSheet'); toast(data.error);
         $('q').value = data.song.title; renderResults(); openRequestSheet(data.song.key);
-      } else if (data.needName) { close('askSheet'); toast(data.error, true); askName(); }
-      else if (data.badNote) askForm.formError(data.error);
+      } else if (data.needName) { close('askSheet'); askName(data.error); }
+      else if (data.badNote) {
+        // the server's reason names no field: put it under the one whose text it refused
+        const id = ['askTitle', 'askArtist', 'askNote'].find((i) => checkNote($(i).value).error === data.error);
+        if (id) askForm.fieldError(id, data.error); else askForm.formError(data.error);
+      }
       else askForm.formError(data.error || 'Something went wrong. Try again.');
     } catch { askForm.network(); }
     $('askSend').disabled = false;

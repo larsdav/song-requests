@@ -70,12 +70,12 @@ export const RULES = {
   musicRoot: { max: LIMITS.musicRoot, check: (v) => (/[\u0000-\u001f\u007f]/.test(v) ? 'Remove the special characters from the folder path' : '') },
   defCustom: { max: LIMITS.defCustom },
   // the couple's page
-  planSong: { required: true, empty: 'Enter the song title', max: LIMITS.planTitle, check: noteCheck },
-  planArtist: { max: LIMITS.planArtist, check: noteCheck },
-  planNote: { max: LIMITS.planNote, check: noteCheck },
+  planSong: { required: true, empty: 'Enter the song title', max: LIMITS.planTitle }, // length only: the server just trims these
+  planArtist: { max: LIMITS.planArtist },
+  planNote: { max: LIMITS.planNote },
   ownItem: { required: true, empty: 'Name the timeline item, like Dinner or Toasts', max: LIMITS.ownLabel },
   notesOther: { max: LIMITS.notesOther },
-  momentNote: { max: LIMITS.momentNote, check: noteCheck },
+  momentNote: { max: LIMITS.momentNote },
   momentTime: { check: (v) => (LIMITS.time.test(v) ? '' : 'Use a time like 18:30') },
 };
 

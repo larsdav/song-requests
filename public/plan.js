@@ -277,8 +277,10 @@ import { attachForm, RULES, LIMITS, checkField, setFieldError, clearFieldError, 
   $('pUse').onclick = () => {
     if (!pickForm.validate()) return;
     const title = $('pTitle').value.trim();
-    const id = pickFor; closePick();
-    saveMoment({ id, song: { title, artist: $('pArtist').value.trim() } }, '🎵 Saved');
+    const id = pickFor;
+    // the sheet stays open until the save works, so a refusal (a song on Do Not Play, say) can be shown in it
+    act(() => call('/moment', { id, song: { title, artist: $('pArtist').value.trim() } }), '🎵 Saved', (err) => pickForm.fail(err, [[/./, 'pTitle']]))
+      .then((ok) => { if (ok && pickFor === id) closePick(); });
   };
   $('pFree').addEventListener('submit', (e) => { e.preventDefault(); $('pUse').click(); });
 
