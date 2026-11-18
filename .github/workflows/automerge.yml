@@ -20,7 +20,7 @@ permissions:
   pull-requests: write
   issues: write
   checks: read
-  actions: read   # the proof that CI ran reads this commit's workflow runs
+  actions: write  # reads this commit's workflow runs (the proof that CI ran), and starts after-deploy for a merge
   statuses: read  # and its commit statuses
 concurrency:   # a push gets its own group, so another event can never cancel the run that takes the label off
   group: automerge-${{ github.event.workflow_run.head_branch || github.event.check_suite.head_branch || github.event.pull_request.head.ref }}-${{ (github.event.action == 'synchronize' || github.event.action == 'reopened') && 'push' || 'merge' }}
@@ -113,3 +113,8 @@ jobs:
           fi
           gh pr merge "$num" -R "$REPO" --merge --match-head-commit "$SHA"
           echo "Merged #$num."
+          # GitHub starts no workflow from this token's merge, so start the deploy check for the merged commit here
+          merged=$(gh api "repos/$REPO/pulls/$num" --jq '.merge_commit_sha // empty' || true)
+          if [ -n "$merged" ]; then
+            gh workflow run after-deploy.yml -R "$REPO" --ref "$DEPLOY" -f sha="$merged" || echo "Could not start after-deploy for ${merged:0:7}."
+          fi

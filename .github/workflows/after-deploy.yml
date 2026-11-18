@@ -2,24 +2,35 @@
 # "Workers Builds: <name>"). If that failed, or an address in LIVE_URLS does not answer, this opens an issue labelled
 # "deploy", so a broken deploy is seen even when nobody watched the merge. It only reads: one GET per address, status
 # code only; nothing is written, and nothing from the reply is logged. GitHub runs only the copy on the default branch.
+# A merge made by automerge.yml doesn't start this on its own (GitHub starts nothing from its own token's work), so
+# automerge starts it by hand for the merged commit (workflow_dispatch), and it waits for that commit's deploy check.
 # Installed by the factory; edit it freely.
 name: after-deploy
 on:
   check_run:
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The deployed commit to check
+        required: true
 permissions:
   contents: read
   issues: write
   pull-requests: read
+  checks: read
 jobs:
   check:
-    if: startsWith(github.event.check_run.name, 'Workers Builds') && github.event.check_run.check_suite.head_branch == 'main'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.event.check_run.name, 'Workers Builds') && github.event.check_run.check_suite.head_branch == 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      SHA: ${{ github.event.check_run.head_sha }}
+      EVENT: ${{ github.event_name }}
+      SHA: ${{ github.event.check_run.head_sha || inputs.sha }}
       RESULT: ${{ github.event.check_run.conclusion }}
       DETAILS: ${{ github.event.check_run.details_url }}
       NAME: ${{ github.event.check_run.name }}
@@ -29,6 +40,17 @@ jobs:
       - name: Check the deploy and the live app
         run: |
           set -uo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # started by automerge for the commit it merged: wait (up to 15 minutes) for the deploy check on it
+            for i in $(seq 90); do
+              run=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+                --jq '[.check_runs[] | select(.name | startswith("Workers Builds"))][0] // empty | [.status, (.conclusion // ""), .name, .details_url] | @tsv' || true)
+              [ -n "$run" ] && [ "$(cut -f1 <<<"$run")" = completed ] && break
+              run=""; sleep "${POLL_SECONDS:-10}"
+            done
+            if [ -z "$run" ]; then RESULT=no-deploy-report; NAME="Workers Builds"; DETAILS="https://github.com/$REPO/commit/$SHA"
+            else RESULT=$(cut -f2 <<<"$run"); NAME=$(cut -f3 <<<"$run"); DETAILS=$(cut -f4 <<<"$run"); fi
+          fi
           problems=()
           case "$RESULT" in
             success|neutral|skipped|cancelled|stale) ;;   # cancelled: a newer push replaced this build
