@@ -1,4 +1,5 @@
 import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/songs.js';
+import { attachForm, RULES, LIMITS, checkField, setFieldError, clearFieldError, NETWORK_ERROR } from '/lib/forms.js';
 
 // Couple's planning page (/p/<token>): Must Play, Nice to Play, Do Not Play (songs, artists, genres),
 // special-moment song pickers, and whether guests can request songs.
@@ -173,27 +174,29 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
         <span class="mgrow"></span>
         <button class="btn ghost xs" type="button" data-mv="up" data-id="${m.id}" ${i === 0 || readOnly ? 'disabled' : ''} aria-label="Move ${esc(m.label)} up">↑</button>
         <button class="btn ghost xs" type="button" data-mv="down" data-id="${m.id}" ${i === list.length - 1 || readOnly ? 'disabled' : ''} aria-label="Move ${esc(m.label)} down">↓</button></div>`;
-      const foot = `<div class="mfoot">${m.skip ? '' : `<label class="mtl">🕗 <input type="time" class="mtime" data-mtime="${m.id}" value="${esc(m.time || '')}" aria-label="Time for ${esc(m.label)}" ${dis()}></label>`}<label class="skipme"><input type="checkbox" data-mskip="${m.id}" ${m.skip ? 'checked' : ''} ${dis()}> Not doing this</label>
+      const foot = `<div class="mfoot">${m.skip ? '' : `<label class="mtl">🕗 <input type="time" class="mtime" id="mtime_${m.id}" data-mtime="${m.id}" value="${esc(m.time || '')}" aria-label="Time for ${esc(m.label)}" ${dis()}></label>`}<label class="skipme"><input type="checkbox" id="mskip_${m.id}" data-mskip="${m.id}" ${m.skip ? 'checked' : ''} ${dis()}> Not doing this</label>
         ${m.custom ? `<button class="btn ghost sm" data-crename="${m.id}" ${dis()}>Rename</button><button class="btn ghost sm" data-cremove="${m.id}" ${dis()}>Remove</button>` : ''}</div>`;
       if (m.skip) return `<div class="moment skipped" data-m="${m.id}">${head}${foot}</div>`;
       const song = m.title ? `<div class="msong"><div class="meta"><div class="t">🎵 ${esc(m.title)}${m.in_library ? '' : '<span class="tag">not in library yet</span>'}</div><div class="a">${esc(m.artist || '')}</div>${blockTag(m)}</div>
           <button class="btn ghost sm" data-pick="${m.id}" ${dis()}>Change</button><button class="btn ghost sm" data-clear="${m.id}" ${dis()}>Clear</button></div>`
         : `<button class="btn ghost sm" data-pick="${m.id}" ${dis()}>🔎 Pick a song</button>`;
-      const choice = M.choice ? `<div class="choice" role="radiogroup" aria-label="${esc(m.label)}">${[['yes', 'Yes'], ['no', 'No'], ['more', 'Tell me more']].map(([v, t]) =>
+      const choice = M.choice ? `<div class="choice" id="choice_${m.id}" role="radiogroup" aria-label="${esc(m.label)}">${[['yes', 'Yes'], ['no', 'No'], ['more', 'Tell me more']].map(([v, t]) =>
         `<label><input type="radio" name="ch_${m.id}" value="${v}" data-choice="${m.id}" ${m.choice === v ? 'checked' : ''} ${dis()}>${t}</label>`).join('')}</div>` : '';
       return `<div class="moment" data-m="${m.id}">${head}
         ${choice}${M.choice ? '<div style="height:8px"></div>' : ''}${song}
-        <input class="noteIn" data-mnote="${m.id}" maxlength="400" placeholder="${m.custom ? 'Notes (optional), e.g. soft jazz, nothing too loud' : 'Notes (optional), e.g. fade out at 2:30'}" value="${esc(m.note || '')}" ${dis()}>${foot}</div>`;
+        <input class="noteIn" id="mnote_${m.id}" data-mnote="${m.id}" maxlength="400" placeholder="${m.custom ? 'Notes (optional), e.g. soft jazz, nothing too loud' : 'Notes (optional), e.g. fade out at 2:30'}" value="${esc(m.note || '')}" ${dis()}>${foot}</div>`;
     }).join('');
     const full = nOwn >= ((st.limits && st.limits.custom) || 12);
     $('ownIn').disabled = readOnly || full; $('ownAdd').disabled = readOnly || full;
     $('ownHint').textContent = full ? `That's the most timeline items you can add (${nOwn}).` : '';
   }
   const moveIn = (arr, i, dir) => { const j = i + (dir === 'up' ? -1 : 1); if (j < 0 || j >= arr.length) return arr; const a = [...arr]; [a[i], a[j]] = [a[j], a[i]]; return a; };
+  const ownForm = attachForm($('ownForm'), { ownIn: RULES.ownItem });
   $('ownForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const label = $('ownIn').value.trim(); if (!label) { toast('Name it first, e.g. Dinner', true); return; }
-    act(async () => { const j = await call('/timeline', { add: label }); $('ownIn').value = ''; return j; }, `Added “${label}” to the end. Use ↑ to move it.`);
+    e.preventDefault(); if (!ownForm.validate()) return;
+    const label = $('ownIn').value.trim();
+    act(async () => { const j = await call('/timeline', { add: label }); $('ownIn').value = ''; return j; }, `Added “${label}” to the end. Use ↑ to move it.`,
+      (err) => ownForm.fail(err, [[/./, 'ownIn']]));
   });
 
   // ---- introductions ----
@@ -209,30 +212,48 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
     box.innerHTML = intros.length ? intros.map((x, i) => `<li class="intro">
       <span class="num">${i + 1}</span>
       <div class="ifields">
-        <input data-if="who" data-i="${i}" maxlength="120" placeholder="Name(s), e.g. Jake Lee &amp; Emma Ruiz" value="${esc(x.who)}" aria-label="Names, row ${i + 1}" ${dis()}>
-        <input data-if="role" data-i="${i}" maxlength="60" placeholder="Role, e.g. Best man &amp; maid of honor" value="${esc(x.role)}" aria-label="Role, row ${i + 1}" ${dis()}>
-        <input data-if="say" data-i="${i}" maxlength="120" placeholder="How to say it, e.g. EM-uh roo-EEZ" value="${esc(x.say)}" aria-label="Pronunciation, row ${i + 1}" ${dis()}>
+        <input id="intro_${i}_who" data-if="who" data-i="${i}" maxlength="120" placeholder="Name(s), e.g. Jake Lee &amp; Emma Ruiz" value="${esc(x.who)}" aria-label="Names, row ${i + 1}" ${dis()}>
+        <input id="intro_${i}_role" data-if="role" data-i="${i}" maxlength="60" placeholder="Role, e.g. Best man &amp; maid of honor" value="${esc(x.role)}" aria-label="Role, row ${i + 1}" ${dis()}>
+        <input id="intro_${i}_say" data-if="say" data-i="${i}" maxlength="120" placeholder="How to say it, e.g. EM-uh roo-EEZ" value="${esc(x.say)}" aria-label="Pronunciation, row ${i + 1}" ${dis()}>
       </div>
       <div class="iacts"><button class="btn ghost xs" type="button" data-iv="up" data-i="${i}" ${i === 0 || readOnly ? 'disabled' : ''} aria-label="Move up">↑</button><button class="btn ghost xs" type="button" data-iv="down" data-i="${i}" ${i === intros.length - 1 || readOnly ? 'disabled' : ''} aria-label="Move down">↓</button><button class="btn ghost xs" type="button" data-iv="rm" data-i="${i}" ${dis()} aria-label="Remove row ${i + 1}">✕</button></div>
     </li>`).join('') : '<li class="empty">Nobody yet. Add the people your DJ will announce, in the order they walk in.</li>';
   }
-  const markIntros = () => { introsDirty = true; $('introSave').disabled = readOnly; $('introDirty').hidden = false; };
+  const markIntros = () => { $('introErr').textContent = ''; introsDirty = true; $('introSave').disabled = readOnly; $('introDirty').hidden = false; };
   $('introList').addEventListener('input', (e) => { const t = e.target; if (!t.dataset.if) return; intros[Number(t.dataset.i)][t.dataset.if] = t.value; markIntros(); });
   $('introAdd').onclick = () => {
     intros.push({ who: '', role: '', say: '' }); markIntros(); renderIntros();
     const ins = $('introList').querySelectorAll('input[data-if="who"]'); if (ins.length) ins[ins.length - 1].focus();
   };
-  $('introSave').onclick = () => act(async () => { const j = await call('/intros', { intros: intros.map((x) => ({ who: x.who.trim(), role: x.role.trim(), say: x.say.trim() })) }); introsDirty = false; return j; }, '📣 Introductions saved');
+  // A row with a role or pronunciation but no name would be dropped by the server: say so under the name.
+  function checkIntros() {
+    let first = null;
+    intros.forEach((x, i) => {
+      const bad = [['who', LIMITS.introWho], ['role', LIMITS.introRole], ['say', LIMITS.introSay]].map(([f, max]) => {
+        const el = document.getElementById(`intro_${i}_${f}`); if (!el) return null;
+        const msg = !x.who.trim() && (x.role.trim() || x.say.trim()) && f === 'who' ? 'Enter a name for this row, or remove it' : checkField(x[f], { max });
+        setFieldError(el, msg); return msg ? el : null;
+      }).find(Boolean);
+      if (bad && !first) first = bad;
+    });
+    if (first) first.focus();
+    return !first;
+  }
+  $('introSave').onclick = () => { if (!checkIntros()) return; saveIntros(); };
+  const saveIntros = () => act(async () => { const j = await call('/intros', { intros: intros.map((x) => ({ who: x.who.trim(), role: x.role.trim(), say: x.say.trim() })) }); introsDirty = false; return j; }, '📣 Introductions saved',
+    (err) => { $('introErr').textContent = err.name === 'TypeError' ? NETWORK_ERROR : err.message; });
   window.addEventListener('beforeunload', (e) => { if (introsDirty) { e.preventDefault(); e.returnValue = ''; } });
-  async function saveMoment(body, ok) { await act(() => call('/moment', body), ok); }
+  // el = the control that changed, so a refusal shows under it
+  async function saveMoment(body, ok, el) { await act(() => call('/moment', body), ok, el ? inlineFail(el) : undefined); }
 
   // Picker sheet
   let pickFor = null;
+  const pickForm = attachForm($('pFree'), { pTitle: { ...RULES.planSong, empty: 'Type the song title' }, pArtist: RULES.planArtist });
   function openPick(id) {
     pickFor = id;
     const M = st.moments.find((x) => x.id === id) || MOMENT_DEF.get(id) || { label: 'this moment' };
     $('pickTitle').textContent = `Pick a song: ${M.label}`;
-    $('pq').value = ''; $('pTitle').value = ''; $('pArtist').value = ''; renderPick();
+    $('pq').value = ''; $('pTitle').value = ''; $('pArtist').value = ''; pickForm.clear(); renderPick();
     $('pickSheet').classList.add('open'); $('pickSheet').setAttribute('aria-hidden', 'false');
     setTimeout(() => $('pq').focus(), 60);
   }
@@ -254,8 +275,8 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
   $('pCancel').onclick = closePick;
   $('pickSheet').addEventListener('click', (e) => { if (e.target === $('pickSheet')) closePick(); });
   $('pUse').onclick = () => {
+    if (!pickForm.validate()) return;
     const title = $('pTitle').value.trim();
-    if (!title) { toast('Type the song title', true); $('pTitle').focus(); return; }
     const id = pickFor; closePick();
     saveMoment({ id, song: { title, artist: $('pArtist').value.trim() } }, '🎵 Saved');
   };
@@ -273,9 +294,15 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
   }
   document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.t)));
 
-  async function act(fn, ok) {
-    try { apply(await fn()); if (ok) toast(ok); return true; } catch (e) { toast(e.message, true); return false; }
+  // onFail(err) shows a refusal next to the form or field it belongs to; without it the reason is a toast.
+  async function act(fn, ok, onFail) {
+    try { apply(await fn()); if (ok) toast(ok); return true; }
+    catch (e) { if (onFail) onFail(e); else toast(e.name === 'TypeError' ? NETWORK_ERROR : e.message, true); return false; }
   }
+  // Inline controls (a moment's note or time, an introduction row) show their problem right under them.
+  const inlineFail = (el) => (e) => { if (e.message !== 'unauthorized') setFieldError(el, e.name === 'TypeError' ? NETWORK_ERROR : e.message); };
+  document.addEventListener('input', (e) => { if (e.target.closest && e.target.closest('#moments, #introList')) clearFieldError(e.target); });
+  document.addEventListener('change', (e) => { if (e.target.closest && e.target.closest('#moments')) clearFieldError(e.target); }, true);
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     if (b.dataset.add) act(() => call('/must', { key: b.dataset.add, list: b.dataset.list }), b.dataset.list === 'nice' ? '🙂 Added to Nice to Play' : '⭐ Added to Must Play');
@@ -311,35 +338,47 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
       const note = t.value.trim();
       act(() => call('/must', m.in_library ? { key: m.key, note, list } : { title: m.title, artist: m.artist, note, list }), 'Note saved');
     } else if (ds.mnote) {
-      saveMoment({ id: ds.mnote, note: t.value.trim() }, 'Note saved');
+      const bad = checkField(t.value, RULES.momentNote);
+      if (bad) { setFieldError(t, bad); return; }
+      saveMoment({ id: ds.mnote, note: t.value.trim() }, 'Note saved', t);
     } else if (ds.choice) {
-      saveMoment({ id: ds.choice, choice: t.value }, 'Saved');
+      saveMoment({ id: ds.choice, choice: t.value }, 'Saved', document.getElementById('choice_' + ds.choice));
     } else if (ds.mtime) {
-      saveMoment({ id: ds.mtime, time: t.value }, t.value ? '🕗 Time saved' : 'Time cleared');
+      const bad = checkField(t.value, RULES.momentTime);
+      if (bad) { setFieldError(t, bad); return; }
+      saveMoment({ id: ds.mtime, time: t.value }, t.value ? '🕗 Time saved' : 'Time cleared', t);
     } else if (ds.mskip) {
-      saveMoment({ id: ds.mskip, skip: t.checked }, t.checked ? 'Skipped' : 'Back on the timeline');
+      saveMoment({ id: ds.mskip, skip: t.checked }, t.checked ? 'Skipped' : 'Back on the timeline', t);
     } else if (t.id === 'cleanIn') {
-      act(() => call('/settings', { clean: t.checked }), t.checked ? '🧼 Clean only is on' : 'Clean only is off');
+      $('cleanErr').textContent = '';
+      act(() => call('/settings', { clean: t.checked }), t.checked ? '🧼 Clean only is on' : 'Clean only is off', (err) => { $('cleanErr').textContent = err.name === 'TypeError' ? NETWORK_ERROR : err.message; });
     } else if (t.name === 'gr') {
-      act(() => call('/settings', { guest_requests: t.value }), t.value === 'off' ? 'Guest requests turned off' : 'Saved');
+      grForm.clear();
+      act(() => call('/settings', { guest_requests: t.value }), t.value === 'off' ? 'Guest requests turned off' : 'Saved', (err) => grForm.fail(err));
     }
   });
+  const freeForm = attachForm($('freeForm'), { fTitle: RULES.planSong, fArtist: RULES.planArtist, fNote: RULES.planNote });
+  const grForm = attachForm($('grForm'), {});
   $('freeForm').addEventListener('submit', (e) => {
-    e.preventDefault();
+    e.preventDefault(); if (!freeForm.validate()) return;
     const list = tab === 'nice' ? 'nice' : 'must';
     act(async () => { const j = await call('/must', { title: $('fTitle').value.trim(), artist: $('fArtist').value.trim(), note: $('fNote').value.trim(), list }); $('freeForm').reset(); return j; },
-      list === 'nice' ? '🙂 Added to Nice to Play' : '⭐ Added to Must Play');
+      list === 'nice' ? '🙂 Added to Nice to Play' : '⭐ Added to Must Play', (err) => freeForm.fail(err, [[/^Song title/, 'fTitle']]));
   });
+  const notesForm = attachForm($('notesForm'), { n_other: RULES.notesOther });
   $('notesForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    act(async () => { const j = await call('/notes', { notes: { other: $('n_other').value.trim() } }); $('savedMsg').textContent = '✓ Saved'; setTimeout(() => ($('savedMsg').textContent = ''), 2500); return j; });
+    e.preventDefault(); if (!notesForm.validate()) return;
+    act(async () => { const j = await call('/notes', { notes: { other: $('n_other').value.trim() } }); $('savedMsg').textContent = '✓ Saved'; setTimeout(() => ($('savedMsg').textContent = ''), 2500); return j; }, undefined, (err) => notesForm.fail(err));
   });
 
   // ---- artist / genre rules ----
+  const artistForm = attachForm($('artistForm'), { aIn: RULES.artist });
+  const genreForm = attachForm($('genreForm'), { gSel: RULES.genre });
+  // every refusal here is about the artist or genre that was picked, so it goes under that field
   $('artistForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const v = $('aIn').value.trim(); if (!v) { toast('Type an artist', true); return; }
-    if (await act(() => call('/dnp', { rule: 'artist', value: v }), `🚫 Blocked ${v}`)) { $('aIn').value = ''; $('aSugg').innerHTML = ''; }
+    e.preventDefault(); if (!artistForm.validate()) return;
+    const v = $('aIn').value.trim();
+    if (await act(() => call('/dnp', { rule: 'artist', value: v }), `🚫 Blocked ${v}`, (err) => artistForm.fail(err, [[/./, 'aIn']]))) { $('aIn').value = ''; $('aSugg').innerHTML = ''; }
   });
   $('aIn').addEventListener('input', () => {
     const q = norm($('aIn').value);
@@ -361,10 +400,9 @@ import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/song
     } catch { genresLoaded = false; $('gSel').innerHTML = '<option value="">Could not load genres</option>'; }
   }
   $('genreForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const v = $('gSel').value; if (!v) { toast('Choose a genre', true); return; }
-    const pick = genrePick(v);
-    act(() => call('/dnp', pick), `🚫 Blocked ${pick.value}`);
+    e.preventDefault(); if (!genreForm.validate()) return;
+    const pick = genrePick($('gSel').value);
+    act(() => call('/dnp', pick), `🚫 Blocked ${pick.value}`, (err) => genreForm.fail(err, [[/./, 'gSel']]));
   });
 
   let deb; $('q').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(renderResults, 60); });

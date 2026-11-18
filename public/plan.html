@@ -19,7 +19,8 @@
   .btn.ghost{background:transparent;border:1.5px solid var(--line);color:var(--text)}
   .btn.no{background:#3d1a2a;color:#ffb3cf;border:1.5px solid #6b2a46}
   .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .row3{display:grid;grid-template-columns:1.2fr 1fr 1fr auto;gap:10px;align-items:end}
+  .fbtn{align-self:start;margin-top:25px}
+  .row3{display:grid;grid-template-columns:1.2fr 1fr 1fr auto;gap:10px;align-items:start}
   .f label{display:block;font-size:13px;color:var(--muted);font-weight:700;margin:0 0 6px}
   .f input,.f textarea{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:14px;border:2px solid var(--line);background:var(--bg2);color:var(--text)}
   .f textarea{min-height:64px;resize:vertical}
@@ -70,7 +71,7 @@
     #results .item .t,#results .item .a,#pRes .item .t,#pRes .item .a{white-space:normal;overflow-wrap:anywhere}
     #results .item .badge{white-space:normal;flex:0 1 auto;max-width:100%}
   }
-  @media (max-width:560px){ .row,.row3{grid-template-columns:1fr} }
+  @media (max-width:560px){ .row,.row3{grid-template-columns:1fr} .fbtn{margin-top:0} }
   .night .rank{width:auto;min-width:68px;font-size:13px;white-space:nowrap;text-align:left}
   .btn.xs{min-height:36px;min-width:36px;padding:0 10px;font-size:15px;border-radius:10px}
   .moment .mgrow{flex:1}
@@ -129,10 +130,10 @@
       <h2>➕ Not in the library?</h2>
       <p class="muted">Add it anyway and your DJ will track it down.</p>
       <form id="freeForm" class="row3">
-        <div class="f"><label for="fTitle">Song</label><input id="fTitle" required maxlength="120" placeholder="Song title"></div>
+        <div class="f"><label for="fTitle">Song</label><input id="fTitle" maxlength="120" placeholder="Song title"></div>
         <div class="f"><label for="fArtist">Artist</label><input id="fArtist" maxlength="120" placeholder="Artist"></div>
         <div class="f"><label for="fNote">Note (optional)</label><input id="fNote" maxlength="80" placeholder="e.g. Play early"></div>
-        <button class="btn" style="min-height:50px" id="freeAdd">Add</button>
+        <button class="btn fbtn" style="min-height:50px" id="freeAdd">Add</button>
       </form>
     </div>
 
@@ -155,7 +156,7 @@
         <p class="muted">Every song by that artist is hidden from guests and won't be played.</p>
         <form id="artistForm" class="row3" style="grid-template-columns:1fr auto">
           <div class="f"><label for="aIn">Artist</label><input id="aIn" maxlength="80" autocomplete="off" placeholder="e.g. Nickelback"></div>
-          <button class="btn no" style="min-height:50px">🚫 Block artist</button>
+          <button class="btn no fbtn" style="min-height:50px">🚫 Block artist</button>
         </form>
         <ul class="sugg" id="aSugg"></ul>
       </div>
@@ -164,7 +165,7 @@
         <p class="muted" id="genreHint">Block a whole genre group (for example all of Hip-Hop &amp; Rap), or one specific genre tag from your DJ's library.</p>
         <form id="genreForm" class="row3" style="grid-template-columns:1fr auto">
           <div class="f"><label for="gSel">Genre</label><select id="gSel"><option value="">Loading genres…</option></select></div>
-          <button class="btn no" style="min-height:50px">🚫 Block genre</button>
+          <button class="btn no fbtn" style="min-height:50px">🚫 Block genre</button>
         </form>
       </div>
       <h2>🚫 Blocked artists &amp; genres <span class="count" id="ruleCount">0</span></h2>
@@ -182,14 +183,14 @@
         <p class="muted">Anything else your DJ should know is happening, like Dinner, Toasts, Slideshow or a Cultural tradition. It's added at the end; use ↑ to move it.</p>
         <div class="row3" style="grid-template-columns:1fr auto">
           <div class="f"><label for="ownIn">What's happening</label><input id="ownIn" maxlength="40" placeholder="e.g. Toasts" autocomplete="off"></div>
-          <button class="btn" id="ownAdd" style="min-height:50px">Add</button>
+          <button class="btn fbtn" id="ownAdd" style="min-height:50px">Add</button>
         </div>
         <p class="hint" id="ownHint" style="text-align:left;margin:6px 0 0"></p>
       </form>
       <form id="notesForm" class="panel">
         <h2>📝 Anything else</h2>
         <p class="muted">Anything else your DJ should know about the music.</p>
-        <div class="f"><textarea id="n_other" maxlength="1000" placeholder="e.g. Lots of older relatives, keep it clean before 9pm"></textarea></div>
+        <div class="f"><label for="n_other">Notes for your DJ (optional)</label><textarea id="n_other" maxlength="1000" placeholder="e.g. Lots of older relatives, keep it clean before 9pm"></textarea></div>
         <div style="margin-top:12px;display:flex;align-items:center"><button class="btn" id="notesSave" style="min-height:50px">Save</button><span class="saved" id="savedMsg"></span></div>
       </form>
     </section>
@@ -204,6 +205,7 @@
           <button class="btn" type="button" id="introSave" style="min-height:48px" disabled>Save introductions</button>
           <span class="saved" id="introDirty" hidden>Not saved yet</span>
         </div>
+        <p class="formerr" id="introErr" role="alert"></p>
       </div>
     </section>
 
@@ -231,6 +233,7 @@
       <div class="panel">
         <h2>🧼 Keep it clean?</h2>
         <label class="opt"><input type="checkbox" id="cleanIn"><div><b>Clean only</b><span>Guests won't find songs your DJ only has in explicit versions. Your DJ plays clean versions where they have them.</span></div></label>
+        <p class="formerr" id="cleanErr" role="alert"></p>
       </div>
     </section>
   </div>
@@ -244,8 +247,8 @@
       <ul class="list" id="pRes"></ul>
       <p class="or">Not in the library? Type it in:</p>
       <form id="pFree" class="rowx">
-        <input id="pTitle" maxlength="120" placeholder="Song title" aria-label="Song title">
-        <input id="pArtist" maxlength="120" placeholder="Artist" aria-label="Artist">
+        <div class="f"><label for="pTitle">Song</label><input id="pTitle" maxlength="120" placeholder="Song title"></div>
+        <div class="f"><label for="pArtist">Artist</label><input id="pArtist" maxlength="120" placeholder="Artist"></div>
       </form>
       <div class="row"><button class="btn ghost" id="pCancel" type="button">Cancel</button><button class="btn" id="pUse" type="button">Use typed song</button></div>
     </div>

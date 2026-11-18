@@ -176,8 +176,15 @@ styles in `public/app.css` (the DJ booth's login uses the same classes from its 
 - To add a field: give the input a `<label for>`, add its rules to the form's `attachForm(form, { id: rules })`, call
   `validate()` at the top of the submit handler, and show a server reason with `fieldError(id, msg)` or `formError(msg)`.
 
-Done so far: the guest page (name, ask the DJ, request note) and the DJ login. The rest of the DJ booth and the
-couple's planning page follow (issue #18).
+Every form is covered: the guest page (name, Ask the DJ, request note), the DJ booth (login, event form, add a
+request, block artist and genre, default timeline, music folder, library upload) and the couple's page (add a song,
+typed song, own timeline item, moment notes and times, introductions, notes for the DJ, block artist and genre, guest
+requests). `RULES` in `forms.js` holds the field rules the DJ and couple pages share. Server reasons that are about one
+field (`attachForm(...).fail(err, [[/^Hashtag/, 'evHashtag']])`) show under it; the rest show on the form's own
+`.formerr` line. Controls that are not a `<form>` (the note sheet, add a request, library upload, the inline moment and
+introduction fields) use `setFieldError` and `clearFieldError` directly. `test/forms.test.mjs` checks the rules, the
+mirrored limits against `src/worker.js`, and that every `<form>` in the three pages goes through `attachForm`;
+`test/forms-dom.test.mjs` checks the attributes on a fake page.
 
 ## Continuous integration
 `.github/workflows/test.yml` runs `npm ci && npm test` on every push and pull request. **Every push to `main` deploys** through Cloudflare Workers Builds (`npm run build`, then `npx wrangler deploy`); the tests run in GitHub Actions, not in that build, so check the run is green. `package.json` pins `miniflare` 4 for the tests (wrangler 4.151 bundles the Miniflare 5 beta, whose options changed) and overrides `undici` / `sharp` to patched versions (dev tools only; nothing ships in the Worker).
