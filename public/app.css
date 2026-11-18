@@ -160,3 +160,4 @@ html body [aria-invalid="true"]{border-color:var(--err)!important}
 html body [aria-invalid="true"]:focus{outline:2px solid var(--err);outline-offset:1px}
 .sheet .askin + .ferr{margin:-6px 0 12px}
 .namegate .ferr{text-align:center}
+.grid > .reqnote,.grid > .formerr,.rform > .formerr{grid-column:1/-1}
