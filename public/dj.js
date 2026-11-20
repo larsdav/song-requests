@@ -3,6 +3,7 @@ import { createPoller, djInterval, DJ_POLL } from '/lib/poll.js';
 import { createLive } from '/lib/live.js';
 import { attachForm, markRequired, RULES, LIMITS, checkField, setFieldError, clearFieldError, NETWORK_ERROR } from '/lib/forms.js';
 import { tryLogin } from '/lib/login.js';
+import { tabFromHash, rememberTab } from '/lib/tabs.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -163,6 +164,7 @@ function showLogin(msg) {
 async function showMain() {
   $('loginView').hidden = true; $('mainView').hidden = false;
   try { await loadEvents(); } catch (e) { if (e.message === 'unauthorized') return; }
+  if (location.hash) setTab(tabFromHash(location.hash, TABS, 'queue')); // after a refresh, the tab you were on
   liveSock.start();
   poller.start(); // first refresh() now, then adaptive
   ensureLibrary().then(() => { render(); renderMust(); }).catch(() => {}); // for version counts
@@ -606,8 +608,10 @@ document.addEventListener('click', async (e) => {
 });
 
 // ---------- tabs ----------
+const TABS = ['queue', 'done', 'must', 'dnp', 'events', 'library'];
 function setTab(t) {
   tab = t;
+  rememberTab(t); // in the address, so a refresh comes back here
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
   $('tab-list').hidden = !(t === 'queue' || t === 'done');
   $('tab-dnp').hidden = t !== 'dnp';
