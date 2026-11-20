@@ -1,5 +1,6 @@
 import { libSongs, leadArtist, leadCredit, MOMENTS, searchText } from '/lib/songs.js';
 import { attachForm, RULES, LIMITS, checkField, setFieldError, clearFieldError, NETWORK_ERROR } from '/lib/forms.js';
+import { rememberTab } from '/lib/tabs.js';
 
 // Couple's planning page (/p/<token>): Must Play, Nice to Play, Do Not Play (songs, artists, genres),
 // special-moment song pickers, and whether guests can request songs.
@@ -286,6 +287,7 @@ import { attachForm, RULES, LIMITS, checkField, setFieldError, clearFieldError, 
 
   function setTab(t) {
     tab = t;
+    rememberTab(t); // in the address, so a refresh comes back here (read at startup below)
     document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
     for (const x of ['must', 'nice', 'dnp', 'moments', 'intros', 'guests', 'night']) $('t-' + x).hidden = t !== x;
     $('searchPanel').hidden = !['must', 'nice', 'dnp'].includes(t);
