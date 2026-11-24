@@ -3,6 +3,11 @@ main = "src/worker.js"
 compatibility_date = "2026-05-01"
 workers_dev = true
 
+# Smart Placement: Cloudflare runs the Worker near the database it talks to. Kept here so every deploy keeps it
+# (a setting changed only in the dashboard goes back to Default on the next deploy).
+[placement]
+mode = "smart"
+
 [build]
 command = "node scripts/build.mjs"
 watch_dir = "public"
