@@ -12,8 +12,11 @@ description: Turn a rough idea, bug report or request into an issue an agent can
 3. Write the issue in the shape of `.github/ISSUE_TEMPLATE/task.md`:
    - **Why**: the problem, in the user's terms, in one or two sentences.
    - **What**: the behaviour wanted, not the implementation.
-   - **Acceptance criteria**: a checklist where each line can be checked by a test or by looking at the app.
-     "Works well" is not a criterion; "a run with no heart rate shows a dash instead of 0" is.
+   - **Acceptance criteria**: a checklist where each line can be checked by a test or by looking at the app, and
+     starts with how: `[test]` an automated test proves it, `[look]` looking at the running app proves it, `[live]`
+     only the deployed app can (real data, a real bank or email: it is checked after the deploy, by a person).
+     "Works well" is not a criterion; "[test] a run with no heart rate shows a dash instead of 0" is. Prefer `[test]`
+     where one is possible. These lines are the contract: the pull request must carry each one word for word.
    - **Out of scope**: what a keen builder might add and should not.
    - **Decisions**: the defaults you chose.
    - **Pointers**: the files and docs involved.

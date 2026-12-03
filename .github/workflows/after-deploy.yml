@@ -1,10 +1,13 @@
 # After each deploy: the hosting service reports a check on the commit it deployed (Cloudflare Workers Builds:
 # "Workers Builds: <name>"). If that failed, or an address in LIVE_URLS does not answer, this opens an issue labelled
-# "deploy", so a broken deploy is seen even when nobody watched the merge. It only reads: one GET per address, status
-# code only; nothing is written, and nothing from the reply is logged. GitHub runs only the copy on the default branch.
-# A merge made by automerge.yml doesn't start this on its own (GitHub starts nothing from its own token's work), so
-# automerge starts it by hand for the merged commit (workflow_dispatch), and it waits for that commit's deploy check.
-# Installed by the factory; edit it freely.
+# "deploy", so a broken deploy is seen even when nobody watched the merge. When the deploy is fine and the merged pull
+# request has acceptance criteria marked [live] (only provable on the deployed app), it opens an issue labelled
+# "verify" listing them, once per pull request: they are not proven until someone checks them there. It reads the
+# live app with one GET per address, status code only, and logs nothing from the reply. GitHub runs only the copy on
+# the default branch. A merge made by automerge.yml doesn't start this on its own (GitHub starts nothing from its own
+# token's work), so automerge starts it by hand for the merged commit (workflow_dispatch), and it waits for that
+# commit's deploy check. Installed by the factory, which filled in the deploy branch; put the live addresses in
+# LIVE_URLS. An update replaces it while it is as the factory wrote it (keeping LIVE_URLS); once edited it is kept.
 name: after-deploy
 on:
   check_run:
@@ -15,7 +18,7 @@ on:
         description: The deployed commit to check
         required: true
 permissions:
-  contents: read
+  contents: read   # the deployed commit's own .agents/bin/review-record.sh, to read the [live] criteria
   issues: write
   pull-requests: read
   checks: read
@@ -68,7 +71,26 @@ jobs:
               case "$code" in 2??|3??|401|403) echo "$u: $code" ;; *) problems+=("- $u answered $code after the deploy") ;; esac
             done
           fi
-          [ "${#problems[@]}" -gt 0 ] || { echo "Deploy of ${SHA:0:7} looks fine."; exit 0; }
+          if [ "${#problems[@]}" -eq 0 ]; then
+            echo "Deploy of ${SHA:0:7} looks fine."
+            # the merged pull request's [live] criteria: proven only on the deployed app, so they become an issue to check
+            num=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[0].number // empty' 2>/dev/null || true)
+            [ -n "$num" ] || exit 0
+            work=$(mktemp -d)
+            gh api "repos/$REPO/contents/.agents/bin/review-record.sh?ref=$SHA" -H 'Accept: application/vnd.github.raw' \
+              > "$work/record.sh" 2>/dev/null && [ -s "$work/record.sh" ] || exit 0
+            gh api "repos/$REPO/pulls/$num" --jq '.body // ""' > "$work/body" 2>/dev/null || exit 0
+            live=$(bash "$work/record.sh" live "$work/body" || true)
+            [ -n "$live" ] || exit 0
+            title="Check on the live app: #$num"
+            seen=$(TITLE=$title gh api "repos/$REPO/issues?state=all&labels=verify&per_page=100" --jq '.[] | select(.title == env.TITLE) | .number' 2>/dev/null | head -n1 || true)
+            [ -z "$seen" ] || { echo "#$seen already lists #$num's live criteria."; exit 0; }
+            gh label create verify -R "$REPO" --color 0E8A16 --description "Acceptance criteria to check on the live app" 2>/dev/null || true
+            body=$(printf '#%s is deployed (%s). These acceptance criteria can only be proven on the live app; check each there, tick it with what you saw, and close this issue. One that fails is a bug: open an issue for it.\n\n%s\n' \
+              "$num" "${SHA:0:7}" "$(sed 's/^/- [ ] /' <<<"$live")")
+            gh issue create -R "$REPO" --title "$title" --label verify --body "$body"
+            exit 0
+          fi
           list=$(printf '%s\n' "${problems[@]}")
           pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[0] | if . then "#\(.number) \(.title)" else "" end' || true)
           title="Deploy problem after ${SHA:0:7}"
