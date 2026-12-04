@@ -1,11 +1,15 @@
 # Merges a pull request labelled "automerge" into the deploy branch once every check on its latest commit has passed.
 # An agent adds the label after its independent review said ready (.agents/workflows/work-issue.md); a pull request
 # without it is left alone, and a push after the label was added takes it off again (the new commits were not
-# reviewed). Merging deploys. It never merges a draft, one labelled "hold", one from a fork, one into another branch,
-# or one that changes what the owner should see first (HOLD_PATHS: dependencies, database schema and migrations, deploy
-# config and scripts, secrets files, the agents' own rules, these workflows): it comments on those and leaves them.
-# GitHub runs only the copy on the default branch, and it never checks out pull request code. Delete it to merge by
-# hand. Installed by the factory, which filled in `workflows:` and DEPLOY from this repo; edit it freely.
+# reviewed). It also needs the review record in the description to be complete: every acceptance criterion with a
+# kind and evidence, the closed issues' criteria all there word for word and of the same kind, and the independent review saying each is
+# met (.agents/bin/review-record.sh reads it, the deploy branch's copy; the author's own ticks never count). Merging
+# deploys. It never merges a draft, one labelled "hold", one from a fork, one into another branch, or one that changes
+# what the owner should see first (HOLD_PATHS: dependencies, database schema and migrations, deploy config and
+# scripts, secrets files, the agents' own rules, these workflows): it comments on those and leaves them. GitHub runs
+# only the copy on the default branch, and it never checks out pull request code. Delete it to merge by hand.
+# Installed by the factory, which filled in `workflows:` and DEPLOY from this repo. An update replaces it while it is
+# exactly as the factory wrote it; once edited it is yours and is kept.
 name: automerge
 on:
   workflow_run:
@@ -14,7 +18,7 @@ on:
   check_suite:            # checks from other apps (a preview build) that finish after CI
     types: [completed]
   pull_request_target:    # the label added or removed after CI finished, or new commits pushed
-    types: [labeled, unlabeled, synchronize, ready_for_review, reopened]
+    types: [labeled, unlabeled, synchronize, ready_for_review, reopened, edited]   # edited: the record was filled in
 permissions:
   contents: write
   pull-requests: write
@@ -100,14 +104,38 @@ jobs:
           bad=$(gh api "repos/$REPO/commits/$SHA/status?per_page=100" --jq '[.statuses[] | select(.state != "success")] | length')
           [ "$bad" -eq 0 ] || { echo "#$num: $bad commit status(es) not passed."; exit 0; }
           # changes the owner should see before they go live (a rename counts by its old name too)
-          held=$(gh api --paginate "repos/$REPO/pulls/$num/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
-            | grep -iE "$HOLD_PATHS" | sort -u || true)
+          files=$(gh api --paginate "repos/$REPO/pulls/$num/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          held=$(grep -iE "$HOLD_PATHS" <<<"$files" | sort -u || true)
           if [ -n "$held" ]; then
             echo "#$num changes: $held"
             mark='<!-- automerge: held -->'
-            if ! gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' | grep -qF "$mark"; then
+            said=$(gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' || true)   # read whole: grep -q would cut gh off
+            if ! grep -qF "$mark" <<<"$said"; then
               printf '%s\nNot merged automatically: this pull request changes files to look at before they go live:\n\n%s\n\nMerge it yourself when ready.\n' \
                 "$mark" "$(sed 's/^/- `/; s/$/`/' <<<"$held")" | gh pr comment "$num" -R "$REPO" -F -
+            fi
+            exit 0
+          fi
+          # the review record, read by the checker as it is on the deploy branch (never the pull request's own copy)
+          work=$(mktemp -d)
+          gh api "repos/$REPO/contents/.agents/bin/review-record.sh?ref=$(jq -rn --arg d "$DEPLOY" '$d | @uri')" \
+            -H 'Accept: application/vnd.github.raw' > "$work/record.sh" 2>/dev/null || : > "$work/record.sh"
+          [ -s "$work/record.sh" ] || { echo "#$num: $DEPLOY has no .agents/bin/review-record.sh to read the review record with; merge by hand."; exit 0; }
+          jq -r '.body // ""' <<<"$pr" > "$work/body"; printf '%s\n' "$files" > "$work/files"; issues=()
+          # every issue it closes: their criteria must all be in the record (a pull request it names has none)
+          for closes in $(bash "$work/record.sh" issue "$work/body" || true); do
+            gh api "repos/$REPO/issues/$closes" --jq 'if .pull_request then "" else (.body // "") end' > "$work/issue-$closes" \
+              || { echo "#$num: could not read #$closes, an issue it closes."; exit 0; }
+            issues+=("$work/issue-$closes")
+          done
+          if ! why=$(bash "$work/record.sh" check "$work/body" "$work/files" ${issues[@]+"${issues[@]}"}); then
+            echo "#$num: the review record is not complete: $why"
+            # said once for each commit and set of reasons: an edit that leaves other reasons gets a new comment
+            mark="<!-- automerge: record ${SHA:0:12} $(printf '%s' "$why" | cksum | cut -d' ' -f1) -->"
+            said=$(gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' || true)
+            if ! grep -qF "$mark" <<<"$said"; then
+              printf '%s\nNot merged automatically: the review record in the description is not complete.\n\n%s\n\nFix the description (`.github/pull_request_template.md` shows the shape) and it is checked again, or merge it yourself.\n' \
+                "$mark" "$(sed 's/^/- /' <<<"$why")" | gh pr comment "$num" -R "$REPO" -F -
             fi
             exit 0
           fi

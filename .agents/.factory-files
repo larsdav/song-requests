@@ -1,5 +1,7 @@
+bin/distinct-shots.sh
 bin/gate.sh
 bin/guard.sh
+bin/review-record.sh
 git-hooks/pre-commit
 git-hooks/pre-push
 workflows/retro.md

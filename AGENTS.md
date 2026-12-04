@@ -60,7 +60,8 @@ Then create an event in the DJ booth (`/dj`) and open its guest page. Never poin
 This applies to any coding agent, whatever the model or tool.
 
 - **Done means checked:** run `.agents/check.sh` before saying work is done. It must pass. Never weaken, skip or delete
-  a check to get a pass.
+  a check to get a pass. A pull request's acceptance criteria each carry their evidence, and only an independent
+  review's word that one is met counts (`.github/pull_request_template.md`).
 - **Never** push to a branch in `.agents/protected-branches` (open a pull request), run a command
   `.agents/blocked-commands` lists, or change a file `.agents/frozen-paths` freezes. Unsure about a command? Run
   `.agents/bin/guard.sh cmd "<command>"`: exit 2 means no. These are deliberate; don't work around them.
