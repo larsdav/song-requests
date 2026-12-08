@@ -38,6 +38,19 @@ const RATE_MESSAGES = {
   ip: 'Lots of requests right now, try again in a few seconds.',
   song: 'That song already has lots of votes from here. Try another one!',
 };
+// Ceilings per event. A big wedding (300 guests) sees a few thousand votes and a few hundred different songs, so
+// no real night meets these; a script rotating phone ids and addresses does, and they stop it filling the database.
+// Counted from the requests table (its cached vote counts), at most 2,000 rows a check.
+const EVENT_VOTES_MAX = 20_000;
+const EVENT_SONGS_MAX = 2_000;
+const EVENT_ASKS_MAX = 2_000;   // rows: one per phone per song asked for (the 300 different songs below, ~7 phones each)
+const FULL_MESSAGES = {
+  votes: 'This party has had so many requests that the list is full. Thanks for all of them, and enjoy the music!',
+  songs: "Tonight's request list is full, so no new songs. You can still upvote one that's already on it!",
+};
+// Votes of an event archived this long ago are deleted by the daily cron (autoArchive); its requests and their
+// vote counts stay.
+const VOTE_KEEP_DAYS = 365;
 const NOTE_MAX = 120;
 const GUEST_CACHE_SECONDS = 4;
 const TZ = 'America/Chicago';
@@ -77,8 +90,8 @@ const libRow = (title, artist, info = '') => { const base = baseTitle(title); re
 const cleanInfo = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, '').slice(0, 520) : ''); // 5 short facts + an optional file location
 
 // ---------- dates / events ----------
-function todayISO(offsetDays = 0) {
-  const d = new Date(Date.now() + offsetDays * 86400000);
+function todayISO(offsetDays = 0, now = Date.now()) {
+  const d = new Date(now + offsetDays * 86400000);
   return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }
 // "Active" event = soonest non-archived event dated yesterday or later (a reception can run past midnight).
@@ -431,7 +444,44 @@ function cleanNote(n) {
   return clean(n).replace(/[<>]/g, '').slice(0, NOTE_MAX);
 }
 
+// The network an address belongs to, which every per-address guest limit counts (and which votes.ip and
+// song_asks.ip store): an IPv4 address as it is, an IPv6 address by its /64, written out in full
+// ("2001:0db8:0001:0002::/64"). A phone, a home or a venue is given a whole /64 and can use any address in it, so
+// counting addresses one by one would let a script rotate through them. An IPv4-mapped IPv6 address is its IPv4.
+function ipNet(ip) {
+  const s = String(ip || '').trim().toLowerCase().replace(/%.*$/, '');
+  if (!s.includes(':')) return s.slice(0, 64);
+  const halves = s.split('::');
+  if (halves.length > 2) return s.slice(0, 64);
+  const groups = (h) => (h ? h.split(':') : []).flatMap((g) => {
+    const v4 = g.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/); // an IPv4 tail ("::1.2.3.4") is two groups
+    return v4 ? [((+v4[1] << 8) | +v4[2]).toString(16), ((+v4[3] << 8) | +v4[4]).toString(16)] : [g];
+  });
+  const head = groups(halves[0]), tail = halves.length === 2 ? groups(halves[1]) : [];
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return s.slice(0, 64);
+  const all = [...head, ...Array(fill).fill('0'), ...tail];
+  if (!all.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return s.slice(0, 64);
+  const n = all.map((g) => parseInt(g, 16));
+  if (n.slice(0, 5).every((x) => x === 0) && n[5] === 0xffff) return [n[6] >> 8, n[6] & 255, n[7] >> 8, n[7] & 255].join('.');
+  return all.slice(0, 4).map((g) => g.padStart(4, '0')).join(':') + '::/64';
+}
+// The first thing every guest write (a vote, an ask) does, before any database work: GUEST_LIMIT (wrangler.toml)
+// counts writes per network (ipNet) across every event. It is set above the database limits below, which still
+// apply after it; its job is that a script hammering the Worker costs no database reads or writes. With no
+// binding (tests, local dev) or if the binding itself fails, the request goes on to those database limits.
+async function guestNetLimited(request, env) {
+  if (!env.GUEST_LIMIT) return null;
+  try {
+    const { success } = await env.GUEST_LIMIT.limit({ key: ipNet(request.headers.get('cf-connecting-ip')) || 'unknown' });
+    if (success !== false) return null;
+  } catch (err) { console.error('guest limit', err); return null; }
+  return json({ error: RATE_MESSAGES.ip, limit: 'ip', retryAfter: 10 }, 429, { 'retry-after': '10' });
+}
+
 async function vote(request, env, ctx, slug) {
+  const limited0 = await guestNetLimited(request, env);
+  if (limited0) return limited0;
   const body = await readJSON(request);
   if (!body) return json({ error: 'Bad JSON' }, 400);
   const key = String(body.key || '');
@@ -460,7 +510,7 @@ async function vote(request, env, ctx, slug) {
   const meta = {}; for (const r of metaRes.results) meta[r.key] = r.value;
 
   const now = Date.now();
-  const ip = request.headers.get('cf-connecting-ip') || '';
+  const ip = ipNet(request.headers.get('cf-connecting-ip'));
   const since = now - 60_000;
   const t = libTable(meta);
   if (!t) return json({ error: 'The song library is empty.' }, 404);
@@ -471,7 +521,11 @@ async function vote(request, env, ctx, slug) {
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ?').bind(ip, since, ev.id),
     db.prepare('SELECT COUNT(*) AS n FROM votes WHERE ip = ? AND created_at > ? AND event_id = ? AND song_key = ?').bind(ip, now - RATE_IP_SONG_WINDOW_MS, ev.id, key),
   ];
-  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR, blockR, capR]] = await Promise.all([findSong(db, meta, key), db.batch([
+  const sizeQ = () => db.prepare('SELECT COUNT(*) AS songs, COALESCE(SUM(votes), 0) AS votes FROM requests WHERE event_id = ?').bind(ev.id);
+  // 'votes' or 'songs' when the event is at its ceiling for this vote (a new song needs room for a song too).
+  const fullOf = (z, isNew) => (z.results[0].votes >= EVENT_VOTES_MAX ? 'votes' : isNew && z.results[0].songs >= EVENT_SONGS_MAX ? 'songs' : '');
+  const full = (what) => json({ error: FULL_MESSAGES[what], limit: 'event' }, 409);
+  const [song, [dnpR, mineR, reqR, rateD, rateI, rateS, rulesR, blockR, capR, sizeR]] = await Promise.all([findSong(db, meta, key), db.batch([
     db.prepare('SELECT 1 FROM do_not_play WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
     mineQ(),
     db.prepare('SELECT status FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key),
@@ -479,6 +533,7 @@ async function vote(request, env, ctx, slug) {
     db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
     blockedQ(db, ev.id, device),
     waitingQ(db, ev.id, device),
+    sizeQ(),
   ])]);
   if (blockR.results.length) return json({ error: BLOCKED_MSG, blocked: true }, 403);
   if (!song) return json({ error: 'Song not found in the library' }, 404);
@@ -493,6 +548,8 @@ async function vote(request, env, ctx, slug) {
     const msg = { playing: "That one's playing right now! 🎶", played: 'The DJ already played this one!' }[req.status] || 'The DJ passed on this one — try another song.';
     return json({ error: msg, status: req.status }, 409);
   }
+  const isFull = fullOf(sizeR, !req);
+  if (isFull) return full(isFull);
   // limit: 'device' (this phone, wait a minute), 'ip' (busy venue WiFi, the phone retries once by itself
   // after ~10 s) or 'song' (vote stuffing from one address). Older cached guest JS just shows `error`.
   const limitOf = (d, i, s) => (d.results[0].n >= RATE_DEVICE_PER_MIN ? 'device'
@@ -502,16 +559,19 @@ async function vote(request, env, ctx, slug) {
   const limited = limitOf(rateD, rateI, rateS);
   if (limited) return tooMany(limited);
 
-  // The limits are checked again inside the vote INSERT (same transaction), so a burst of parallel requests
-  // can't all pass the check above before any of them is written. The request row and rev bump only happen
-  // when this vote was really stored.
+  // The limits and the event's ceilings are checked again inside the vote INSERT (same transaction), so a burst
+  // of parallel requests can't all pass the check above before any of them is written. The request row and rev
+  // bump only happen when this vote was really stored.
   const mine = 'EXISTS (SELECT 1 FROM votes WHERE event_id = ?1 AND song_key = ?2 AND device = ?3 AND created_at = ?4)';
   const res = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO votes (event_id, song_key, device, ip, note, created_at, name) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
                 WHERE (SELECT COUNT(*) FROM votes WHERE device = ?3 AND created_at > ?8) < ?9
                   AND (?4 = '' OR (SELECT COUNT(*) FROM votes WHERE ip = ?4 AND created_at > ?8 AND event_id = ?1) < ?10)
-                  AND (?4 = '' OR (SELECT COUNT(*) FROM votes WHERE ip = ?4 AND created_at > ?11 AND event_id = ?1 AND song_key = ?2) < ?12)`)
-      .bind(ev.id, key, device, ip, note, now, who.name, since, RATE_DEVICE_PER_MIN, RATE_IP_PER_MIN, now - RATE_IP_SONG_WINDOW_MS, RATE_IP_SONG_MAX),
+                  AND (?4 = '' OR (SELECT COUNT(*) FROM votes WHERE ip = ?4 AND created_at > ?11 AND event_id = ?1 AND song_key = ?2) < ?12)
+                  AND (SELECT COALESCE(SUM(votes), 0) FROM requests WHERE event_id = ?1) < ?13
+                  AND (EXISTS (SELECT 1 FROM requests WHERE event_id = ?1 AND song_key = ?2) OR (SELECT COUNT(*) FROM requests WHERE event_id = ?1) < ?14)`)
+      .bind(ev.id, key, device, ip, note, now, who.name, since, RATE_DEVICE_PER_MIN, RATE_IP_PER_MIN, now - RATE_IP_SONG_WINDOW_MS, RATE_IP_SONG_MAX,
+        EVENT_VOTES_MAX, EVENT_SONGS_MAX),
     db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)
                 SELECT ?1, ?2, ?5, ?6, 'queue', 0, ?4, ?4 WHERE ${mine} ON CONFLICT(event_id, song_key) DO NOTHING`)
       .bind(ev.id, key, device, now, song.title, song.artist),
@@ -521,10 +581,14 @@ async function vote(request, env, ctx, slug) {
   ]);
   await purgeEvent(request.url, slug);
   if (res[0].meta.changes === 0) {
-    // Lost a race: either this phone's vote landed from a parallel request, or a limit filled up meanwhile.
-    const [m2, d2, i2, s2] = await db.batch([mineQ(), ...rateQ()]);
+    // Lost a race: either this phone's vote landed from a parallel request, or a limit or ceiling filled up meanwhile.
+    const [m2, d2, i2, s2, z2, r2] = await db.batch([mineQ(), ...rateQ(), sizeQ(),
+      db.prepare('SELECT 1 FROM requests WHERE event_id = ? AND song_key = ?').bind(ev.id, key)]);
     if (m2.results.length) return json({ ok: false, duplicate: true, error: 'You already voted for this song.' }, 409);
-    return tooMany(limitOf(d2, i2, s2) || 'device');
+    const limited2 = limitOf(d2, i2, s2);
+    if (limited2) return tooMany(limited2);
+    const full2 = fullOf(z2, !r2.results.length);
+    return full2 ? full(full2) : tooMany('device');
   }
   notifyLive(env, ctx, ev.id);
   return json({ ok: true, created: res[1].meta.changes > 0, song: { key: song.key, title: song.title, artist: song.artist }, noted: !!note });
@@ -558,12 +622,16 @@ async function djBlock(request, env, ev) {
   if (!who) return json({ error: 'No such request' }, 404);
   if (who.device.startsWith('dj-')) return json({ error: 'You added that one yourself. Use Skip instead.' }, 400);
   const now = Date.now();
-  const [, votes, asks] = await db.batch([
+  // Only the songs this phone voted for change: each loses this phone's votes (a queued one left with none goes).
+  // Never a recount of the whole event from votes: an event archived over a year ago has had its votes deleted
+  // (autoArchive) and keeps only the counts on its requests.
+  const theirs = `SELECT COUNT(*) FROM votes v WHERE v.event_id = ?1 AND v.song_key = requests.song_key AND v.device = ?2`;
+  const [, , , votes, asks] = await db.batch([
     db.prepare('INSERT OR IGNORE INTO blocked_devices (event_id, device, name, created_at) VALUES (?, ?, ?, ?)').bind(ev.id, who.device, who.name || '', now),
+    db.prepare(`DELETE FROM requests WHERE event_id = ?1 AND status = 'queue' AND votes <= (${theirs}) AND (${theirs}) > 0`).bind(ev.id, who.device),
+    db.prepare(`UPDATE requests SET votes = max(0, votes - (${theirs})) WHERE event_id = ?1 AND (${theirs}) > 0`).bind(ev.id, who.device),
     db.prepare('DELETE FROM votes WHERE event_id = ? AND device = ?').bind(ev.id, who.device),
     db.prepare('DELETE FROM song_asks WHERE event_id = ? AND device = ?').bind(ev.id, who.device),
-    db.prepare('UPDATE requests SET votes = (SELECT COUNT(*) FROM votes v WHERE v.event_id = requests.event_id AND v.song_key = requests.song_key) WHERE event_id = ?').bind(ev.id),
-    db.prepare(`DELETE FROM requests WHERE event_id = ? AND status = 'queue' AND votes = 0`).bind(ev.id),
     bumpRev(db, ev.id),
   ]);
   await purgeEvent(request.url, ev.slug);
@@ -651,7 +719,10 @@ const ASK_IP_MAX = 40;               // per address per event per 10 minutes (bu
 const ASK_EVENT_MAX = 300;           // different songs asked for per event
 const ASK_WINDOW_MS = 10 * 60_000;
 const ASK_STATUS = { new: 'new', ok: 'ok', played: 'played', no: 'no' };
+const ASKS_FULL_MSG = 'The DJ has lots of songs to look for already. Try one from the library!';
 async function guestAsk(request, env, ctx, slug) {
+  const limited0 = await guestNetLimited(request, env);
+  if (limited0) return limited0;
   const b = await readJSON(request);
   if (!b) return json({ error: 'Bad JSON' }, 400);
   const device = String(b.device || '');
@@ -676,13 +747,13 @@ async function guestAsk(request, env, ctx, slug) {
   const lib = await findSong(db, meta, gkey);
   if (lib) return json({ error: `Good news: “${lib.title}” is in the library!`, inLibrary: true, song: { key: lib.key, title: lib.title, artist: lib.artist } }, 409);
   const key = 'f' + gkey;
-  const now = Date.now(), ip = request.headers.get('cf-connecting-ip') || '';
+  const now = Date.now(), ip = ipNet(request.headers.get('cf-connecting-ip'));
   const [rules, mine, rateD, rateI, distinct, cur, blockR, capR] = await db.batch([
     db.prepare('SELECT kind, value, label FROM dnp_rules WHERE event_id = ?').bind(ev.id),
     db.prepare('SELECT 1 FROM song_asks WHERE event_id = ? AND ask_key = ? AND device = ?').bind(ev.id, key, device),
     db.prepare('SELECT COUNT(*) AS n FROM song_asks WHERE device = ? AND created_at > ?').bind(device, now - ASK_WINDOW_MS),
     db.prepare('SELECT COUNT(*) AS n FROM song_asks WHERE event_id = ? AND ip = ? AND created_at > ?').bind(ev.id, ip, now - ASK_WINDOW_MS),
-    db.prepare('SELECT COUNT(DISTINCT ask_key) AS n FROM song_asks WHERE event_id = ?').bind(ev.id),
+    db.prepare('SELECT COUNT(DISTINCT ask_key) AS n, COUNT(*) AS asks FROM song_asks WHERE event_id = ?').bind(ev.id),
     db.prepare('SELECT status FROM song_asks WHERE event_id = ? AND ask_key = ? LIMIT 1').bind(ev.id, key),
     blockedQ(db, ev.id, device),
     waitingQ(db, ev.id, device),
@@ -694,12 +765,19 @@ async function guestAsk(request, env, ctx, slug) {
   if (rateD.results[0].n >= ASK_DEVICE_MAX) return json({ error: 'Whoa, slow down! Try again in a few minutes.', limit: 'device' }, 429, { 'retry-after': '600' });
   if (ip && rateI.results[0].n >= ASK_IP_MAX) return json({ error: 'Lots of requests right now, try again in a minute.', limit: 'ip' }, 429, { 'retry-after': '60' });
   const status = cur.results[0] ? cur.results[0].status : 'new';
-  if (!cur.results[0] && distinct.results[0].n >= ASK_EVENT_MAX) return json({ error: 'The DJ has lots of songs to look for already. Try one from the library!' }, 429);
-  await db.batch([
-    db.prepare(`INSERT OR IGNORE INTO song_asks (event_id, ask_key, device, title, artist, note, name, ip, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(ev.id, key, device, title, artist, note, who.name, ip, status, now, now),
-    bumpRev(db, ev.id),
+  if (!cur.results[0] && distinct.results[0].n >= ASK_EVENT_MAX) return json({ error: ASKS_FULL_MSG }, 429);
+  const asksFull = () => json({ error: ASKS_FULL_MSG, limit: 'event' }, 409);
+  if (distinct.results[0].asks >= EVENT_ASKS_MAX) return asksFull();
+  // The ceiling is checked again inside the INSERT, so parallel asks can't all slip past the check above.
+  const [ins] = await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO song_asks (event_id, ask_key, device, title, artist, note, name, ip, status, created_at, updated_at)
+                SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10 WHERE (SELECT COUNT(*) FROM song_asks WHERE event_id = ?1) < ?11`)
+      .bind(ev.id, key, device, title, artist, note, who.name, ip, status, now, EVENT_ASKS_MAX),
+    // only when this ask was really stored
+    db.prepare('UPDATE events SET rev = rev + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM song_asks WHERE event_id = ?1 AND ask_key = ?2 AND device = ?3 AND created_at = ?4)')
+      .bind(ev.id, key, device, now),
   ]);
+  if (!ins.meta.changes && !(await db.prepare('SELECT 1 FROM song_asks WHERE event_id = ? AND ask_key = ? AND device = ?').bind(ev.id, key, device).first())) return asksFull();
   await purgeEvent(request.url, slug);
   notifyLive(env, ctx, ev.id);
   return json({ ok: true, ask: { key, title, artist, status } });
@@ -843,6 +921,7 @@ async function createEvent(request, env) {
 async function updateEvent(request, env, ev) {
   const b = await readJSON(request);
   if (!b) return json({ error: 'Bad JSON' }, 400);
+  const now = Date.now();
   const next = { name: ev.name, event_date: ev.event_date, theme_color: ev.theme_color, status: ev.status, paused: ev.paused, slug: ev.slug };
   if (b.name !== undefined) { next.name = clean(b.name).slice(0, 80); if (!next.name) return json({ error: 'Name is required' }, 400); }
   if (b.date !== undefined) { if (!validDate(String(b.date))) return json({ error: 'Date must be YYYY-MM-DD' }, 400); next.event_date = String(b.date); }
@@ -860,11 +939,14 @@ async function updateEvent(request, env, ev) {
     next.slug = s;
   }
   const r = await env.DB.prepare(`UPDATE events SET name = ?, event_date = ?, theme_color = ?, status = ?, paused = ?, slug = ?, open_local = ?, close_local = ?,
-                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, plan_lock = ?, clean_only = ?, guest_cap = ?, updated_at = ?, rev = rev + 1
+                                  display_name = ?, welcome = ?, hashtag = ?, must_limit = ?, guest_requests = ?, guest_requests_by = ?, plan_lock = ?, clean_only = ?, guest_cap = ?, updated_at = ?,
+                                  archived_at = ?, rev = rev + 1
                                   WHERE id = ? RETURNING *`)
     .bind(next.name, next.event_date, next.theme_color, next.status, next.paused, next.slug, w.open, w.close,
       x.display_name, x.welcome, x.hashtag, x.must_limit, x.guest_requests,
-      x.guest_requests !== guestMode(ev) ? 'dj' : ev.guest_requests_by || '', x.plan_lock, x.clean_only, x.guest_cap, Date.now(), ev.id).first();
+      x.guest_requests !== guestMode(ev) ? 'dj' : ev.guest_requests_by || '', x.plan_lock, x.clean_only, x.guest_cap, now,
+      // when it was archived (kept while it stays archived), 0 while active: the cron deletes votes a year on
+      next.status !== 'archived' ? 0 : ev.status === 'archived' ? Number(ev.archived_at) || now : now, ev.id).first();
   await purgeEvent(request.url, ev.slug);
   if (next.slug !== ev.slug) await purgeEvent(request.url, next.slug);
   return json({ ok: true, event: djEvent(r) });
@@ -1743,16 +1825,18 @@ async function regroupEventData(db) {
     const j = JSON.stringify(R);
     stmts.push(
       db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)
-        SELECT r.event_id, json_extract(j.value, '$[1]'), r.title, r.artist, r.status, 0, r.created_at, r.updated_at
+        SELECT r.event_id, json_extract(j.value, '$[1]'), r.title, r.artist, r.status, r.votes, r.created_at, r.updated_at
         FROM requests r JOIN json_each(?1) j ON r.song_key = json_extract(j.value, '$[0]') WHERE true
-        ON CONFLICT(event_id, song_key) DO UPDATE SET created_at = min(requests.created_at, excluded.created_at)`).bind(j),
+        ON CONFLICT(event_id, song_key) DO UPDATE SET created_at = min(requests.created_at, excluded.created_at), votes = requests.votes + excluded.votes`).bind(j),
       db.prepare(`INSERT OR IGNORE INTO votes (event_id, song_key, device, ip, note, created_at, name)
         SELECT v.event_id, json_extract(j.value, '$[1]'), v.device, v.ip, v.note, v.created_at, v.name
         FROM votes v JOIN json_each(?1) j ON v.song_key = json_extract(j.value, '$[0]')`).bind(j),
       db.prepare(`DELETE FROM votes WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j),
       db.prepare(`DELETE FROM requests WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j),
+      // Recounted from votes (a phone that voted for two versions keeps one vote), except in an event whose votes the
+      // daily cron deleted a year after it was archived: there the counts carried over above are all there is.
       db.prepare(`UPDATE requests SET votes = (SELECT COUNT(*) FROM votes v WHERE v.event_id = requests.event_id AND v.song_key = requests.song_key)
-        WHERE song_key IN (SELECT json_extract(value, '$[1]') FROM json_each(?1))`).bind(j));
+        WHERE song_key IN (SELECT json_extract(value, '$[1]') FROM json_each(?1)) AND EXISTS (SELECT 1 FROM votes v WHERE v.event_id = requests.event_id)`).bind(j));
   }
   if (D.length) {
     const j = JSON.stringify(D);
@@ -1948,8 +2032,10 @@ async function route(request, env, ctx, url, p, m) {
     if (p === '/api/dj/login' && m === 'POST') {
       if (!env.DJ_PASSWORD) return json({ error: 'DJ password is not configured on the server.' }, 503);
       if (env.LOGIN_LIMIT) {
-        const { success } = await env.LOGIN_LIMIT.limit({ key: request.headers.get('cf-connecting-ip') || 'unknown' });
-        if (!success) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
+        // A limiter that fails lets the login through rather than locking the DJ out (the password check still runs).
+        let success = true;
+        try { ({ success } = await env.LOGIN_LIMIT.limit({ key: ipNet(request.headers.get('cf-connecting-ip')) || 'unknown' })); } catch (err) { console.error('login limit', err); }
+        if (success === false) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
       }
       const body = (await readJSON(request)) || {};
       const ok = safeEqual(await hmacHex('cmp', String(body.password || '')), await hmacHex('cmp', env.DJ_PASSWORD));
@@ -1987,19 +2073,28 @@ export default {
   },
   // Daily cron (wrangler.toml [triggers]): close events that are over, and drop guest data that's no longer needed.
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(autoArchive(env).then(() => forgetGuests(env)).catch((err) => { console.error(err); return recordError(env, 'daily cron', err); })
+    const now = Number(controller && controller.scheduledTime) || Date.now();
+    ctx.waitUntil(autoArchive(env, now).then(() => forgetGuests(env, now)).catch((err) => { console.error(err); return recordError(env, 'daily cron', err); })
       .then(() => planDigest(env)).catch((err) => { console.error(err); return recordError(env, 'planning email', err); }));
   },
 };
 
 // Events dated 2+ days ago are archived, so an old table card's QR code stops taking requests. An event
 // the DJ restored or edited in the last 2 days is left alone (restoring an old event keeps it open).
-async function autoArchive(env) {
-  const r = await env.DB.prepare(`UPDATE events SET status = 'archived', rev = rev + 1 WHERE status = 'active' AND event_date < ? AND updated_at < ?`)
-    .bind(todayISO(-2), Date.now() - 2 * 86400000).run();
-  if (r.meta.changes) console.log(`auto-archived ${r.meta.changes} event(s)`);
-  // a wrap-up can't be undone once its event is archived: forget it
-  await env.DB.prepare(`DELETE FROM meta WHERE key LIKE 'wrap:%' AND CAST(substr(key, 6) AS INTEGER) IN (SELECT id FROM events WHERE status = 'archived')`).run();
+// Votes of events archived over a year ago (VOTE_KEEP_DAYS) are deleted: one row per phone per song is the bulk of
+// the database, and an old event's requests keep their vote counts. One batch, so one transaction.
+async function autoArchive(env, now = Date.now()) {
+  const db = env.DB;
+  const [archived, , dropped] = await db.batch([
+    db.prepare(`UPDATE events SET status = 'archived', archived_at = ?3, rev = rev + 1 WHERE status = 'active' AND event_date < ?1 AND updated_at < ?2`)
+      .bind(todayISO(-2, now), now - 2 * 86400000, now),
+    // a wrap-up can't be undone once its event is archived: forget it
+    db.prepare(`DELETE FROM meta WHERE key LIKE 'wrap:%' AND CAST(substr(key, 6) AS INTEGER) IN (SELECT id FROM events WHERE status = 'archived')`),
+    db.prepare(`DELETE FROM votes WHERE event_id IN (SELECT id FROM events WHERE status = 'archived' AND archived_at > 0 AND archived_at < ?)`)
+      .bind(now - VOTE_KEEP_DAYS * 86400000),
+  ]);
+  if (archived.meta.changes) console.log(`auto-archived ${archived.meta.changes} event(s)`);
+  if (dropped.meta.changes) console.log(`retention: deleted ${dropped.meta.changes} vote(s) of events archived over a year ago`);
 }
 
 // Server errors are counted in meta (err_count, err_first_at, err_last_at, err_last) and shown to the DJ in the
@@ -2087,7 +2182,7 @@ const IP_KEEP_DAYS = 30;
 const GUEST_KEEP_DAYS = 365;
 async function forgetGuests(env, now = Date.now()) {
   const db = env.DB;
-  const ipCut = now - IP_KEEP_DAYS * 86400000, old = todayISO(-GUEST_KEEP_DAYS);
+  const ipCut = now - IP_KEEP_DAYS * 86400000, old = todayISO(-GUEST_KEEP_DAYS, now);
   const oldEvents = 'event_id IN (SELECT id FROM events WHERE event_date < ?)';
   // The same rules for votes, for songs asked for that aren't in the library (song_asks) and for the blocked list.
   const [ips, askIps, names, askNames, blockedNames] = await db.batch([

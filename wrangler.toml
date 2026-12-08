@@ -2,6 +2,8 @@ name = "song-requests"
 main = "src/worker.js"
 compatibility_date = "2026-05-01"
 workers_dev = true
+# No per-version preview addresses: each would be another public copy of the app outside the limits' accounting.
+preview_urls = false
 
 # Smart Placement: Cloudflare runs the Worker near the database it talks to. Kept here so every deploy keeps it
 # (a setting changed only in the dashboard goes back to Default on the next deploy).
@@ -22,6 +24,16 @@ database_id = "4d6479d4-cf36-4b47-aac2-a1fb4ef1a5fe"
 name = "LOGIN_LIMIT"
 namespace_id = "1001"
 simple = { limit = 10, period = 60 }
+
+# Every guest write (a vote or an ask for a song) is counted here first, per network (an IPv4 address, or a whole
+# IPv6 /64), before the Worker touches the database (guestNetLimited in src/worker.js). 200 a minute is above the
+# database limits it sits in front of (150 votes a minute per address per event, plus asks), so a venue's shared
+# WiFi never meets it; a script does, and then costs no database reads or writes. Counted per Cloudflare location.
+# namespace_id must be unique among the account's rate limiters (1001 above; other apps use 4417 and 6801).
+[[ratelimits]]
+name = "GUEST_LIMIT"
+namespace_id = "1002"
+simple = { limit = 200, period = 60 }
 
 [observability]
 enabled = true

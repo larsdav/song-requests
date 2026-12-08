@@ -88,6 +88,23 @@ test('151st vote from one IP in a minute is limited; another event on the same I
   assert.equal((await vote(ev.slug, 3, newDev(), '198.51.100.152')).status, 200, 'other address at the same event is unaffected');
 });
 
+test('the per-address limit counts a whole IPv6 /64 as one address (rotating addresses inside it does not help)', async () => {
+  const ev = await newEvent('IPv6 Network');
+  assert.equal((await vote(ev.slug, 0, newDev(), '2001:db8:5:6::1')).status, 200);
+  const stored = (await db.prepare('SELECT ip FROM votes WHERE event_id = ?').bind(ev.id).first()).ip;
+  assert.equal(stored, '2001:0db8:0005:0006::/64', 'stored as its network, not the address');
+  // 149 more votes from that network in the last minute (each from its own address and phone)
+  const t = Date.now();
+  await db.batch(Array.from({ length: 149 }, (_, i) =>
+    db.prepare('INSERT INTO votes (event_id, song_key, device, ip, note, created_at, name) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(ev.id, gk(i + 1), newDev(), stored, '', t - 1000 + i, 'X')));
+  const r = await vote(ev.slug, 3, newDev(), '2001:db8:5:6:a:b:c:d');
+  assert.equal(r.status, 429);
+  assert.equal(r.j.limit, 'ip');
+  assert.equal((await vote(ev.slug, 3, newDev(), '2001:db8:5:7::1')).status, 200, 'the next /64 is another network');
+  assert.equal((await vote(ev.slug, 4, newDev(), '::ffff:198.51.100.99')).status, 200, 'an IPv4-mapped address counts as its IPv4 address');
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM votes WHERE event_id = ? AND ip = '198.51.100.99'").bind(ev.id).first()).n, 1);
+});
+
 test('vote stuffing: at most 30 votes from one IP on one song in 10 minutes', async () => {
   const ev = await newEvent('Stuffing');
   const ip = '198.51.100.30';
