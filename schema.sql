@@ -1,7 +1,7 @@
--- Song Requests schema (Cloudflare D1 / SQLite) — v10
+-- Song Requests schema (Cloudflare D1 / SQLite) — v11
 -- Fresh install: run this file. Upgrading: run the migrations/ files after the version you have
 -- (0002 from v1, 0003 from v2, 0004_round3 from v3, 0005_round4 from v4, 0006_lighter_polling from v5,
--- 0007_played from v6, 0008_planning from v7/v8, 0009_guest_limits from v9).
+-- 0007_played from v6, 0008_planning from v7/v8, 0009_guest_limits from v9, 0010_vote_limits from v10).
 
 -- Events (weddings/gigs). Each has its own guest link /e/<slug>, requests, and Do-Not-Play list.
 CREATE TABLE IF NOT EXISTS events (
@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS events (
   plan_seen_at INTEGER NOT NULL DEFAULT 0,      -- last time the planning link was opened (ms, at most every 10 min)
   plan_mailed_at INTEGER NOT NULL DEFAULT 0,    -- couple changes up to here are in a daily email to the DJ
   clean_only INTEGER NOT NULL DEFAULT 0,        -- 1 = guests can't find songs the library only has in explicit versions
-  guest_cap INTEGER NOT NULL DEFAULT 0          -- songs one phone can have waiting in the queue at once (0 = no limit)
+  guest_cap INTEGER NOT NULL DEFAULT 0,         -- songs one phone can have waiting in the queue at once (0 = no limit)
+  archived_at INTEGER NOT NULL DEFAULT 0        -- when it was archived (ms; 0 = not archived): its votes go a year on
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_plan ON events(plan_token);
 
@@ -63,7 +64,7 @@ CREATE TABLE IF NOT EXISTS votes (
   event_id INTEGER NOT NULL,
   song_key TEXT NOT NULL,
   device TEXT NOT NULL,
-  ip TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',            -- the phone's network for the spam limits (IPv4 address or IPv6 /64), cleared after 30 days
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   name TEXT NOT NULL DEFAULT '',          -- guest's first name (required since v5); only the DJ sees it
