@@ -622,12 +622,16 @@ async function djBlock(request, env, ev) {
   if (!who) return json({ error: 'No such request' }, 404);
   if (who.device.startsWith('dj-')) return json({ error: 'You added that one yourself. Use Skip instead.' }, 400);
   const now = Date.now();
-  const [, votes, asks] = await db.batch([
+  // Only the songs this phone voted for change: each loses this phone's votes (a queued one left with none goes).
+  // Never a recount of the whole event from votes: an event archived over a year ago has had its votes deleted
+  // (autoArchive) and keeps only the counts on its requests.
+  const theirs = `SELECT COUNT(*) FROM votes v WHERE v.event_id = ?1 AND v.song_key = requests.song_key AND v.device = ?2`;
+  const [, , , votes, asks] = await db.batch([
     db.prepare('INSERT OR IGNORE INTO blocked_devices (event_id, device, name, created_at) VALUES (?, ?, ?, ?)').bind(ev.id, who.device, who.name || '', now),
+    db.prepare(`DELETE FROM requests WHERE event_id = ?1 AND status = 'queue' AND votes <= (${theirs}) AND (${theirs}) > 0`).bind(ev.id, who.device),
+    db.prepare(`UPDATE requests SET votes = max(0, votes - (${theirs})) WHERE event_id = ?1 AND (${theirs}) > 0`).bind(ev.id, who.device),
     db.prepare('DELETE FROM votes WHERE event_id = ? AND device = ?').bind(ev.id, who.device),
     db.prepare('DELETE FROM song_asks WHERE event_id = ? AND device = ?').bind(ev.id, who.device),
-    db.prepare('UPDATE requests SET votes = (SELECT COUNT(*) FROM votes v WHERE v.event_id = requests.event_id AND v.song_key = requests.song_key) WHERE event_id = ?').bind(ev.id),
-    db.prepare(`DELETE FROM requests WHERE event_id = ? AND status = 'queue' AND votes = 0`).bind(ev.id),
     bumpRev(db, ev.id),
   ]);
   await purgeEvent(request.url, ev.slug);
@@ -769,7 +773,9 @@ async function guestAsk(request, env, ctx, slug) {
     db.prepare(`INSERT OR IGNORE INTO song_asks (event_id, ask_key, device, title, artist, note, name, ip, status, created_at, updated_at)
                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10 WHERE (SELECT COUNT(*) FROM song_asks WHERE event_id = ?1) < ?11`)
       .bind(ev.id, key, device, title, artist, note, who.name, ip, status, now, EVENT_ASKS_MAX),
-    bumpRev(db, ev.id),
+    // only when this ask was really stored
+    db.prepare('UPDATE events SET rev = rev + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM song_asks WHERE event_id = ?1 AND ask_key = ?2 AND device = ?3 AND created_at = ?4)')
+      .bind(ev.id, key, device, now),
   ]);
   if (!ins.meta.changes && !(await db.prepare('SELECT 1 FROM song_asks WHERE event_id = ? AND ask_key = ? AND device = ?').bind(ev.id, key, device).first())) return asksFull();
   await purgeEvent(request.url, slug);
@@ -1819,16 +1825,18 @@ async function regroupEventData(db) {
     const j = JSON.stringify(R);
     stmts.push(
       db.prepare(`INSERT INTO requests (event_id, song_key, title, artist, status, votes, created_at, updated_at)
-        SELECT r.event_id, json_extract(j.value, '$[1]'), r.title, r.artist, r.status, 0, r.created_at, r.updated_at
+        SELECT r.event_id, json_extract(j.value, '$[1]'), r.title, r.artist, r.status, r.votes, r.created_at, r.updated_at
         FROM requests r JOIN json_each(?1) j ON r.song_key = json_extract(j.value, '$[0]') WHERE true
-        ON CONFLICT(event_id, song_key) DO UPDATE SET created_at = min(requests.created_at, excluded.created_at)`).bind(j),
+        ON CONFLICT(event_id, song_key) DO UPDATE SET created_at = min(requests.created_at, excluded.created_at), votes = requests.votes + excluded.votes`).bind(j),
       db.prepare(`INSERT OR IGNORE INTO votes (event_id, song_key, device, ip, note, created_at, name)
         SELECT v.event_id, json_extract(j.value, '$[1]'), v.device, v.ip, v.note, v.created_at, v.name
         FROM votes v JOIN json_each(?1) j ON v.song_key = json_extract(j.value, '$[0]')`).bind(j),
       db.prepare(`DELETE FROM votes WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j),
       db.prepare(`DELETE FROM requests WHERE song_key IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(j),
+      // Recounted from votes (a phone that voted for two versions keeps one vote), except in an event whose votes the
+      // daily cron deleted a year after it was archived: there the counts carried over above are all there is.
       db.prepare(`UPDATE requests SET votes = (SELECT COUNT(*) FROM votes v WHERE v.event_id = requests.event_id AND v.song_key = requests.song_key)
-        WHERE song_key IN (SELECT json_extract(value, '$[1]') FROM json_each(?1))`).bind(j));
+        WHERE song_key IN (SELECT json_extract(value, '$[1]') FROM json_each(?1)) AND EXISTS (SELECT 1 FROM votes v WHERE v.event_id = requests.event_id)`).bind(j));
   }
   if (D.length) {
     const j = JSON.stringify(D);
@@ -2024,8 +2032,10 @@ async function route(request, env, ctx, url, p, m) {
     if (p === '/api/dj/login' && m === 'POST') {
       if (!env.DJ_PASSWORD) return json({ error: 'DJ password is not configured on the server.' }, 503);
       if (env.LOGIN_LIMIT) {
-        const { success } = await env.LOGIN_LIMIT.limit({ key: ipNet(request.headers.get('cf-connecting-ip')) || 'unknown' });
-        if (!success) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
+        // A limiter that fails lets the login through rather than locking the DJ out (the password check still runs).
+        let success = true;
+        try { ({ success } = await env.LOGIN_LIMIT.limit({ key: ipNet(request.headers.get('cf-connecting-ip')) || 'unknown' })); } catch (err) { console.error('login limit', err); }
+        if (success === false) return json({ error: 'Too many login attempts. Wait a minute and try again.' }, 429, { 'retry-after': '60' });
       }
       const body = (await readJSON(request)) || {};
       const ok = safeEqual(await hmacHex('cmp', String(body.password || '')), await hmacHex('cmp', env.DJ_PASSWORD));
