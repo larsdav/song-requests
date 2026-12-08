@@ -113,8 +113,9 @@ test('a GUEST_LIMIT (or LOGIN_LIMIT) that fails lets guests (and the DJ) through
   const main = { mf, db, auth };
   // bindings whose .limit() throws (here service bindings that have no such method and answer with an error)
   const down = async () => { throw new Error('limiter down'); };
-  await start({ serviceBindings: { GUEST_LIMIT: down, LOGIN_LIMIT: down } });
   try {
+    // inside the try, so a start that fails (the DJ can't sign in) still disposes its Miniflare and fails, not hangs
+    await start({ serviceBindings: { GUEST_LIMIT: down, LOGIN_LIMIT: down } });
     assert.ok(auth, 'the DJ could still sign in');
     assert.equal((await req('/api/dj/login', { method: 'POST', body: { password: 'wrong' } })).status, 401, 'the password is still checked');
     const ev = await newEvent('Limiter Down');
@@ -125,7 +126,7 @@ test('a GUEST_LIMIT (or LOGIN_LIMIT) that fails lets guests (and the DJ) through
     assert.equal(r.j.limit, 'device', 'the database limit still applies');
     assert.equal((await ask(ev.slug, 'Some Unknown Song', '198.51.100.41')).status, 200);
   } finally {
-    await mf.dispose();
+    if (mf !== main.mf) await mf.dispose();
     ({ mf, db, auth } = main);
   }
 });
