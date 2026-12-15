@@ -14,7 +14,10 @@ description: Turn a rough idea, bug report or request into an issue an agent can
    - **What**: the behaviour wanted, not the implementation.
    - **Acceptance criteria**: a checklist where each line can be checked by a test or by looking at the app, and
      starts with how: `[test]` an automated test proves it, `[look]` looking at the running app proves it, `[live]`
-     only the deployed app can (real data, a real bank or email: it is checked after the deploy, by a person).
+     only the deployed app can (real data, a real bank or email: it is checked after the deploy, by an agent reading
+     the live app, `routines/verify.md` in the factory, or by a person where reading cannot prove it). A change to how
+     the live app behaves gets at least one `[live]` criterion that can be checked by reading the live app, and names
+     what to read: "[live] nights before 2026 have watch sleep: `daily_health` has `asleep_s` on most nights of 2023".
      "Works well" is not a criterion; "[test] a run with no heart rate shows a dash instead of 0" is. Prefer `[test]`
      where one is possible. These lines are the contract: the pull request must carry each one word for word.
    - **Out of scope**: what a keen builder might add and should not.

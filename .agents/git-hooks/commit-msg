@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Factory commit-msg hook: refuses a commit message that names an AI model ("Claude Opus 5", "Sonnet 4.5", "GPT-5",
+# "Grok 4", "Gemini 2.5", "claude-opus-5-5", a Co-Authored-By trailer naming one). The owner's rule: an AI model's
+# name never goes into a commit. The words alone are fine: "Claude", "Claude Code", a Claude-Session: link, "Grok",
+# "Gemini", "opus" inside another word. A person who means it can use `git commit --no-verify`.
+set -uo pipefail
+# The repo's own hook in .git/hooks keeps running (core.hooksPath would otherwise switch it off), after this check.
+own="$(git rev-parse --git-common-dir)/hooks/commit-msg"
+msg=${1:?commit-msg needs the message file}
+# What git keeps: comment lines go, and so does everything from the scissors line of `git commit -v` down.
+text=$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$msg" | grep -v '^#' || true)
+# One extended regular expression, case-insensitive, each part a model's name: a family with its version, or an id.
+b='(^|[^a-z0-9])'
+models="claude[ _-]+([0-9.]+[ _-]+)?(opus|sonnet|haiku|fable|instant)|claude-[0-9]"
+models="$models|${b}(opus|sonnet|haiku|fable)[ _-]?[0-9]"
+models="$models|${b}(chat)?gpt[ _-]?[0-9]|${b}o[0-9]+-(mini|pro|preview)"
+models="$models|${b}grok[ _-]?[0-9]|${b}gemini[ _-]?[0-9]|${b}gemini[ _-]+(pro|flash|ultra|nano)|${b}llama[ _-]?[0-9]"
+found=$(printf '%s\n' "$text" | grep -Eio -- "$models" | sed -E 's/^[^A-Za-z]//' | head -n 3 | paste -sd, - | sed 's/,/, /g' || true)
+if [ -n "$found" ]; then
+  echo "factory: the commit message names an AI model ($found)." >&2
+  echo "The rule (Agent Desk): never an AI model's name in a commit, a Co-Authored-By trailer included." >&2
+  echo "Take it out and commit again; a Claude-Session: link or the word Claude alone is fine." >&2
+  exit 1
+fi
+[ -x "$own" ] && { "$own" "$@" || exit $?; }
+exit 0

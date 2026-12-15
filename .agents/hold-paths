@@ -1,0 +1,11 @@
+# Pull requests that change a file matching a line here are never merged by automerge.yml: they wait for the owner,
+# with a comment naming the files. One extended regular expression a line, matched against each changed path, case
+# ignored (as `grep -iE`). It adds to the factory's own list (migrations, schema, dependencies, deploy config, secrets
+# files, the agents' rules and workflows) and can never take from it. Put here the code the owner always wants to see
+# before it goes live: money, sign-in, anything that sends email or messages. For example:
+#   ^src/(plaid|payments)
+#   (^|/)access\.(ts|js)$
+#   ^src/email
+#   ^src/billing   # a comment after a pattern is fine
+# automerge.yml reads this file as it is on the deploy branch. Once merged, agents cannot change it (the guard freezes
+# it in every repo): only the owner edits it.

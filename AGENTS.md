@@ -66,6 +66,9 @@ This applies to any coding agent, whatever the model or tool.
   `.agents/blocked-commands` lists, or change a file `.agents/frozen-paths` freezes. Unsure about a command? Run
   `.agents/bin/guard.sh cmd "<command>"`: exit 2 means no. These are deliberate; don't work around them.
 - **New clone:** run `git config core.hooksPath .agents/git-hooks` once, so commits and pushes are checked too.
+- **Commit messages never name an AI model** (no "Claude Opus", "GPT-5", no `Co-Authored-By` trailer naming one); the
+  commit-msg hook refuses them. "Claude Code" or a session link is fine.
+- **Lessons** every app learnt about the platforms they share are in `.agents/lessons.md`: read it before planning.
 - **Procedures**, in `.agents/workflows/`: `spec.md` turns an idea into an issue; `work-issue.md` takes an issue to a
   reviewed pull request; `review.md` is how to review a change you did not write; `retro.md` turns a mistake into a
   rule, a check or a test. Follow them when asked to do those things, in any words.

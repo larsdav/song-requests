@@ -9,7 +9,8 @@ You have no memory of how the change was made; judge only what is in the reposit
 criteria (or the issue) and the base branch. Your report is pasted into the pull request as it is, and auto-merge reads
 it: the author's own word that a criterion is met never counts, yours does. So say only what you saw.
 
-1. Read `AGENTS.md` and the acceptance criteria. If you were given an issue number and can read issues, read it.
+1. Read `AGENTS.md`, `.agents/lessons.md` and the acceptance criteria. Say in the report which lesson applies to the
+   change, if any, and whether the change keeps to it. If you were given an issue number and can read issues, read it.
 2. Read the whole change: `git diff <base>...HEAD` plus uncommitted work (`git status`, `git diff HEAD`). Open the
    surrounding code of anything non-trivial; a diff alone hides broken callers.
 3. Run `.agents/check.sh` and report its real result. Anything else you run must not write into the working tree
