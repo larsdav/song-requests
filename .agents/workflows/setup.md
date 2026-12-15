@@ -24,7 +24,8 @@ left stubs for the parts that depend on this repo. Make those true. Only write d
    it differs, one per line.
    **`.agents/blocked-commands`**: extended regular expressions, matched where a command starts, for deploys,
    production database or secret commands, and anything else that changes production. Quoted text is ignored, so a
-   commit message or a grep that mentions a deploy is fine.
+   commit message or a grep that mentions a deploy is fine. The guard already refuses its own list in every repo
+   (`factory_rules` in `.agents/bin/guard.sh`); add what is this repo's own (its deploy scripts, its tools).
    **`.agents/frozen-paths`**: globs for files that are append-only once merged (migrations, released changelogs), and
    `!`-prefixed globs for generated files that are never edited by hand.
 
@@ -41,16 +42,24 @@ left stubs for the parts that depend on this repo. Make those true. Only write d
    the sign-in redirect; one GET, status only). If the host does not report a check on deployed commits (Workers Builds
    does), say so in the report.
 
-7. **Agent adapters**: finish any "TO DO" lines `install.sh` printed for the adapters it wrote (an existing settings
+7. **`.agents/live.md`**: what an agent may read on the live app to check a change's `[live]` criteria (the factory's
+   verify routine): the address and whether a sign-in stands in front, the read-only ways in (a connector, the D1
+   database's name and the tables that answer the usual questions), what is never touched, and what is private. Fill
+   in every section from what you checked; the routine skips a repo while any section is still a placeholder. Write
+   nothing you have not seen work, and no secret. Then "Health", for the daily watch routine: one line a signal,
+   `- <key>: what to read. Healthy: <a number>.` (did the sync run, did the morning email go, the Worker's errors);
+   it may stay a placeholder, and then only the watcher skips the repo.
+
+8. **Agent adapters**: finish any "TO DO" lines `install.sh` printed for the adapters it wrote (an existing settings
    file it did not overwrite). Add this repo's test and build commands to each adapter's list of commands that run
    without asking. If an agent here can call tools the guard cannot see (a hosted API, a database console) that
    reach production, set that agent to ask before using them. The same goes for tools that write to the repository
    on the code host directly (commit or delete a file, push files, merge a pull request): they skip the guard and
    the git hooks, and a private repository on a free plan has no branch protection to stop them.
 
-8. **Prove it.** `.agents/bin/guard.sh cmd "<a deploy command>"` and `guard.sh path <a merged migration>` exit 2;
+9. **Prove it.** `.agents/bin/guard.sh cmd "<a deploy command>"` and `guard.sh path <a merged migration>` exit 2;
    `guard.sh cmd "git push origin <deploy branch>"` exits 2; `.agents/check.sh` passes; break a test, see
    `.agents/bin/gate.sh stop` exit 2, restore it.
 
-9. Report what you set up, anything you could not verify, and what only the owner can do: branch protection on the
+10. Report what you set up, anything you could not verify, and what only the owner can do: branch protection on the
    deploy branch (require the CI check), and secrets or a cloud environment if the tests need them.

@@ -2,8 +2,10 @@ bin/distinct-shots.sh
 bin/gate.sh
 bin/guard.sh
 bin/review-record.sh
+git-hooks/commit-msg
 git-hooks/pre-commit
 git-hooks/pre-push
+lessons.md
 workflows/retro.md
 workflows/review.md
 workflows/setup.md

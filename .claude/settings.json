@@ -1,4 +1,6 @@
 {
+  "includeCoAuthoredBy": false,
+  "attribution": { "commit": "Generated-By: Claude Code" },
   "permissions": {
     "allow": [
       "Bash(bash .agents/check.sh:*)",

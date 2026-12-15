@@ -20,7 +20,10 @@ description: Turn what went wrong into a lasting fix - after a correction, a fai
    | The issue was vague or wrong | `.github/ISSUE_TEMPLATE/task.md` or the spec workflow |
    | A one-off that will not recur | Nothing. Say so. |
 
-3. **Decide where it belongs.** A lesson about this repo goes in this repo. A lesson about how agents work in any
+3. **Decide where it belongs.** A lesson about a platform or service other apps share too (Cloudflare Workers, D1,
+   R2, GitHub Actions, Playwright, an outside API such as Garmin or Plaid) goes to the factory's `core/lessons.md`,
+   one line with this pull request or issue as its source, so every repo gets it as `.agents/lessons.md` on its next
+   update; never into this repo's `AGENTS.md`. A lesson about this repo goes in this repo. A lesson about how agents work in any
    repo (a workflow step, the guard, the gate, a git hook) belongs in the factory itself, so every repo gets it:
    propose the change to the factory repository named in `.agents/FACTORY` and say which repos it will reach on
    their next update.

@@ -6,7 +6,8 @@
 #   guard.sh path <file>             exit 2 if the file may not be changed
 #   guard.sh claude                  the same for a Claude Code PreToolUse event read from stdin
 #
-# Rules live in the repo: .agents/blocked-commands, .agents/frozen-paths, .agents/protected-branches.
+# Rules live in the repo: .agents/blocked-commands, .agents/frozen-paths, .agents/protected-branches. A few commands
+# that change production are refused everywhere (factory_rules, check_http, check_gh).
 set -uo pipefail
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
@@ -30,7 +31,9 @@ is_protected() { local list; list=$(protected_branches); grep -qxF -- "$1" <<<"$
 
 # The separate commands in a shell line. Quoted text is dropped (a commit message or a grep that mentions a deploy is
 # not a deploy), across lines too, except a single quoted word (kept: `git push origin "main"`) and the script given to
-# `bash -c`, `sh -c` or `eval`, or a quoted `$(...)` (kept: they run). Heredoc bodies and comments are dropped. Each
+# a shell's `-c` (`bash -c`, `bash -lc`, `sh -c`; not `grep -c`) or `eval`, or a quoted `$(...)` (kept: they run).
+# Quoted text that names Cloudflare's API becomes just `api.cloudflare.com` (a quoted address with a `?` in it is still
+# where a curl goes). Heredoc bodies and comments are dropped. Each
 # command is then stripped of what runs it (VAR=x, env, sudo, npx -y, npm exec, if/then/do, a path) so the rules see
 # the command itself.
 segments() {
@@ -48,7 +51,7 @@ segments() {
         if (c == "\"") { st = 0; close_q() } else buf = buf c
         i++; continue
       }
-      if (c == "\047" || c == "\"") { st = (c == "\047") ? 1 : 2; buf = ""; keep = (word == "" && (prev == "-c" || prev == "eval")); i++; continue }
+      if (c == "\047" || c == "\"") { st = (c == "\047") ? 1 : 2; buf = ""; keep = (word == "" && ((shell && prev ~ /^-[elxuv]*c$/) || prev == "eval")); i++; continue }
       if (c == "\\" && i < n) { out = out substr(s, i + 1, 1); i += 2; continue }
       if (c == "#" && word == "") { while (i <= n && substr(s, i, 1) != "\n") i++; continue }
       if (substr(s, i, 2) == "<<" && substr(s, i + 2, 1) != "<") {
@@ -60,7 +63,7 @@ segments() {
         if (d != "") { hd[++nhd] = d; i = j; continue }
       }
       if (c == "\n") {
-        out = out "\n"; word = ""; prev = ""; i++
+        out = out "\n"; word = ""; prev = ""; shell = 0; i++
         for (k = 1; k <= nhd; k++) {                   # skip each pending heredoc body
           while (i <= n) {
             e = index(substr(s, i), "\n"); line = (e ? substr(s, i, e - 1) : substr(s, i)); i = e ? i + e : n + 1
@@ -69,25 +72,29 @@ segments() {
         }
         nhd = 0; continue
       }
-      if (c ~ /[ \t]/) { if (word != "") prev = word; word = ""; out = out c; i++; continue }
-      if (c ~ /[;&|(){}`]/) { word = ""; prev = ""; out = out c; i++; continue }
+      if (c ~ /[ \t]/) { if (word != "") { prev = word; if (word ~ /(^|\/)(ba|z|da|k)?sh$/) shell = 1 }; word = ""; out = out c; i++; continue }
+      if (c ~ /[;&|(){}`]/) { word = ""; prev = ""; shell = 0; out = out c; i++; continue }
       word = word c; out = out c; i++
     }
     printf "%s\n", out
   }
   function close_q() {
-    if (keep || index(buf, "$(") || index(buf, "`")) { out = out "\n" buf "\n"; word = ""; prev = "" }
+    if (keep || index(buf, "$(") || index(buf, "`")) { out = out "\n" buf "\n"; word = ""; prev = ""; shell = 0 }
     else if (buf ~ /^[A-Za-z0-9._\/:+@=,%-]+$/) { out = out buf; word = word buf }
+    else if (index(buf, "api.cloudflare.com")) { out = out "api.cloudflare.com"; word = word "api.cloudflare.com" }
     else { out = out "__q__"; word = word "__q__" }
   }' |
     tr ';&|(){}`' '\n\n\n\n\n\n\n\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | strip_runners | grep -v '^$' || true
 }
 
-# Drops what merely runs a command, repeatedly: "if true", "sudo -E", "env -u X A=b", "npx -y", "npm exec --",
-# "./node_modules/.bin/" and the like.
+# Drops what merely runs a command, repeatedly: "if true", "sudo -E", "env -u X A=b", "timeout 60", "nice -n 5",
+# "nohup", "xargs -n1", "npx -y", "npm exec --", "./node_modules/.bin/" and the like.
 strip_runners() {
   local prog='
-    s/^(if|then|else|elif|do|while|until|!|time|nohup|exec|command|builtin|xargs)[[:space:]]+//
+    s/^(if|then|else|elif|do|while|until|!|time|nohup|exec|command|builtin)[[:space:]]+//
+    s/^xargs([[:space:]]+(-[nILPdsaE][[:space:]]+[^-[:space:]][^[:space:]]*|-[^[:space:]]+))*[[:space:]]+//
+    s/^timeout([[:space:]]+(-[sk][[:space:]]+[^-[:space:]][^[:space:]]*|-[^[:space:]]+))*[[:space:]]+[0-9.]+[smhd]?[[:space:]]+//
+    s/^nice([[:space:]]+(-n[[:space:]]+-?[0-9]+|-[^[:space:]]+))*[[:space:]]+//
     s/^sudo([[:space:]]+-[^[:space:]]+)*[[:space:]]+//
     s/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+//
     s/^env([[:space:]]+(-u[[:space:]]+[^[:space:]]+|-[^[:space:]]+|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*))*[[:space:]]+//
@@ -134,7 +141,8 @@ check_push() {
 }
 
 # GitHub's own CLI writes straight to GitHub, past the git hooks: merging a pull request, syncing a branch on GitHub,
-# or a REST call that commits, merges or moves a branch. Those are the person's to do. Reads (gh api with GET, the
+# starting a workflow, changing a secret or variable, or a REST call that commits, merges, moves a branch, changes a
+# secret or variable or starts a workflow. Those are the person's to do. Reads (gh api with GET, the
 # default when no fields are sent) pass, and so do writes elsewhere (an issue comment). A write whose path is hidden in
 # quotes is refused too: the guard cannot see where it goes.
 check_gh() {
@@ -153,6 +161,9 @@ check_gh() {
   case "$cmd $sub" in
     "pr merge") block "\"$seg\" merges a pull request: merging is the owner's to do" ;;
     "repo sync") block "\"$seg\" updates a branch on GitHub directly: that is the owner's to do" ;;
+    "workflow run") block "\"$seg\" starts a GitHub Actions workflow (which may deploy): that is the owner's to do" ;;
+    "secret set"|"secret delete"|"secret remove"|"variable set"|"variable delete"|"variable remove")
+      block "\"$seg\" changes a GitHub secret or variable: that is the owner's to do" ;;
   esac
   [ "$cmd" = api ] || return 0
   local write=0 get=0 m
@@ -178,16 +189,77 @@ check_gh() {
     if grep -Eq '(^|/)(contents|merges|merge-upstream|git/(refs|commits|trees|blobs))(/|\?|$)|/pulls/[^/]+/merge/?(\?|$)|/branches/[^/]+/rename/?(\?|$)' <<<"$t"; then
       block "\"$seg\" writes to the repository through GitHub's API, past the git hooks: push a branch and open a pull request instead"
     fi
+    if grep -Eq '(^|/)(secrets|variables)(/|\?|$)|/dispatches/?(\?|$)' <<<"$t"; then
+      block "\"$seg\" changes a secret or variable, or starts a workflow, through GitHub's API: that is the owner's to do"
+    fi
   done
   return 0
 }
 
+# Commands refused in every repo, whatever its own .agents/blocked-commands says: what changes production on
+# Cloudflare (a deploy, a secret, the remote database, KV, R2 or a queue, which the apps here live on) and a deploy
+# script run through any package manager. One extended regular expression per line, matched where a command starts,
+# as in .agents/blocked-commands; after " !! ", a second one: a command that also matches it passes that rule (a deploy
+# with --dry-run builds and uploads nothing; a KV or R2 write with --local writes the local copy, and --remote is
+# refused on its own line). Reads and local work (wrangler dev, d1 execute --local, kv key get, secret list) pass.
+factory_rules() {
+  cat <<'EOF'
+wrangler[^|;&]*[[:space:]](deploy|publish)([[:space:]]|$) !! .*[[:space:]]--dry-run([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]versions[[:space:]]+(deploy|upload)
+wrangler[^|;&]*[[:space:]](-r|--remote)([[:space:]=]|$)
+wrangler[^|;&]*[[:space:]](secret[[:space:]]+(put|delete|bulk)|secret:bulk)([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]secrets-store[[:space:]]+(secret|store)[[:space:]]+(create|update|delete|duplicate)([[:space:]]|$)
+wrangler[[:space:]]+(delete|rollback)([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]d1[[:space:]]+(time-travel[[:space:]]+restore|create|delete)([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]kv([[:space:]]+|:)(key|bulk)[[:space:]]+(put|delete)([[:space:]]|$) !! .*[[:space:]]--local([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]kv([[:space:]]+|:)namespace[[:space:]]+(create|delete|rename)([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]r2[[:space:]]+object[[:space:]]+(put|delete)([[:space:]]|$) !! .*[[:space:]]--local([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]r2[[:space:]]+bucket[[:space:]]+(create|delete)([[:space:]]|$)
+wrangler[^|;&]*[[:space:]]queues[[:space:]]+(purge|delete|create|update|pause-delivery|resume-delivery|consumer)([[:space:]]|$)
+(npm|pnpm|yarn|bun)[^|;&]*[[:space:]](run|run-script)[[:space:]]+deploy([[:space:]:_-]|$)
+(pnpm|yarn|bun)[[:space:]]+deploy([[:space:]:_-]|$)
+EOF
+}
+
+# curl or wget sending a write (a method other than GET or HEAD, or a body) to Cloudflare's API: that changes
+# production past wrangler and past the rules above. Reading it (a plain GET) passes.
+check_http() {
+  local seg=$1 t next=0 write=0 m
+  local -a words
+  case " $seg " in *api.cloudflare.com*) ;; *) return 0 ;; esac
+  read -ra words <<<"$seg"
+  for t in "${words[@]:1}"; do
+    if [ "$next" = 1 ]; then m=$t; next=0
+    else
+      m=""
+      case "$t" in
+        --request|--method) next=1; continue ;;
+        --request=*|--method=*) m=${t#*=} ;;
+        --data*|--json|--json=*|--form*|--upload-file*|--post-data*|--post-file*|--body-data*|--body-file*) write=1 ;;
+        --*) ;;
+        -*) [ "${words[0]}" = curl ] || continue # wget's short options never write (its -d is debug)
+          case "$t" in -*X) next=1; continue ;; -*X*) m=${t#*X} ;; -*[dFT]*) write=1 ;; esac ;;
+      esac
+    fi
+    if [ -n "$m" ]; then case "$m" in [Gg][Ee][Tt]|[Hh][Ee][Aa][Dd]) ;; *) write=1 ;; esac; fi
+  done
+  [ "$write" = 1 ] && block "\"$seg\" writes to Cloudflare's API, which changes production: that is the owner's to do"
+  return 0
+}
+
 check_cmd() {
-  local seg re
+  local seg re ex
   while IFS= read -r seg; do
+    while IFS= read -r re; do
+      ex=""; case "$re" in *" !! "*) ex=${re#* !! }; re=${re%% !! *} ;; esac
+      grep -Eq -- "^($re)" <<<"$seg" || continue
+      [ -n "$ex" ] && grep -Eq -- "^($ex)" <<<"$seg" && continue
+      block "\"$seg\" is on the factory's own list of commands that change production ($re)"
+    done < <(factory_rules)
     while IFS= read -r re; do
       grep -Eq -- "^($re)" <<<"$seg" && block "\"$seg\" matches .agents/blocked-commands ($re)"
     done < <(rules "$conf/blocked-commands")
+    grep -Eq '^(curl|wget)[[:space:]]' <<<"$seg" && check_http "$seg"
     if grep -Eq '^git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)' <<<"$seg"; then
       check_push "$seg"
     fi
@@ -231,7 +303,7 @@ check_path() {
       git -C "$root" cat-file -e "$base:$rel" 2>/dev/null && block "$rel is already merged ($base) and frozen (.agents/frozen-paths); add a new file instead"
       ;;
     esac
-  done < <(rules "$conf/frozen-paths")
+  done < <(rules "$conf/frozen-paths"; echo .agents/hold-paths)   # what auto-merge leaves for the owner: frozen in every repo
   return 0
 }
 

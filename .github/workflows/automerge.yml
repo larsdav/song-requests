@@ -6,7 +6,9 @@
 # met (.agents/bin/review-record.sh reads it, the deploy branch's copy; the author's own ticks never count). Merging
 # deploys. It never merges a draft, one labelled "hold", one from a fork, one into another branch, or one that changes
 # what the owner should see first (HOLD_PATHS: dependencies, database schema and migrations, deploy config and
-# scripts, secrets files, the agents' own rules, these workflows): it comments on those and leaves them. GitHub runs
+# scripts, secrets files, the agents' own rules, these workflows, and whatever the repo's .agents/hold-paths lists on
+# the deploy branch: its money, sign-in and email code): it comments on those and leaves them. A CI workflow switched
+# off in the repo never runs, so it says so once instead of waiting in silence. GitHub runs
 # only the copy on the default branch, and it never checks out pull request code. Delete it to merge by hand.
 # Installed by the factory, which filled in `workflows:` and DEPLOY from this repo. An update replaces it while it is
 # exactly as the factory wrote it; once edited it is yours and is kept.
@@ -92,7 +94,22 @@ jobs:
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             mine=$(awk -F'\t' -v n="$name" '$1 == n' <<<"$runs")
-            [ -n "$mine" ] || { echo "#$num: $name has not run on ${SHA:0:7} yet (a paths or branches filter keeps it from running? then merge by hand)."; exit 0; }
+            if [ -z "$mine" ]; then
+              # a workflow switched off in the repo never runs: say so once, rather than waiting in silence
+              state=$(gh api --paginate "repos/$REPO/actions/workflows?per_page=100" --jq '.workflows[] | [.name, .path, .state] | @tsv' \
+                | awk -F'\t' -v n="$name" '$1 == n || $2 == n { print $3; exit }' || true)
+              case "$state" in disabled*)
+                echo "#$num: $name is switched off ($state)."
+                mark="<!-- automerge: off $name -->"
+                said=$(gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' || true)
+                if ! grep -qF "$mark" <<<"$said"; then
+                  printf '%s\n`%s` is switched off in this repo, so this cannot merge itself: turn it on (Actions, %s, Enable) or merge by hand.\n' \
+                    "$mark" "$name" "$name" | gh pr comment "$num" -R "$REPO" -F -
+                fi
+                exit 0 ;;
+              esac
+              echo "#$num: $name has not run on ${SHA:0:7} yet (a paths or branches filter keeps it from running? then merge by hand)."; exit 0
+            fi
             if awk -F'\t' '$2 != "completed" || $3 != "success"' <<<"$mine" | grep -q .; then
               echo "#$num: $name has a run on ${SHA:0:7} that is still going or did not pass."; exit 0
             fi
@@ -105,11 +122,33 @@ jobs:
           [ "$bad" -eq 0 ] || { echo "#$num: $bad commit status(es) not passed."; exit 0; }
           # changes the owner should see before they go live (a rename counts by its old name too)
           files=$(gh api --paginate "repos/$REPO/pulls/$num/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
-          held=$(grep -iE "$HOLD_PATHS" <<<"$files" | sort -u || true)
+          # and the repo's own list (.agents/hold-paths, one pattern a line), as it is on the deploy branch: never the pull
+          # request's copy. It adds to HOLD_PATHS and never takes from it. Unreadable for any reason but "not there": no merge.
+          if ! own=$(gh api "repos/$REPO/contents/.agents/hold-paths?ref=$(jq -rn --arg d "$DEPLOY" '$d | @uri')" \
+              -H 'Accept: application/vnd.github.raw' 2>&1); then
+            grep -q 'HTTP 404' <<<"$own" || { echo "#$num: could not read .agents/hold-paths on $DEPLOY, so it waits: $own"; exit 0; }
+            own=""
+          fi
+          own=${own#$'\xef\xbb\xbf'}   # a byte-order mark would hide the first pattern
+          held_re=$HOLD_PATHS
+          while IFS= read -r line; do
+            line=$(sed -E 's/[[:space:]]+#.*$//; s/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$line")   # "pattern  # why" too
+            case "$line" in ''|'#'*) continue ;; esac
+            held_re="$held_re|($line)"
+          done <<<"$own"
+          # pipefail gives grep's own status: 2 when a line is not a pattern it can read
+          set +e; held=$(grep -iE -- "$held_re" <<<"$files" | sort -u); grc=$?; set -e
+          said=""; [ "$grc" -le 1 ] && [ -z "$held" ] || said=$(gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' || true)   # read whole: grep -q would cut gh off
+          if [ "$grc" -gt 1 ]; then   # holds everything until it is fixed: failing open would merge what it guards
+            echo "#$num: a line in .agents/hold-paths on $DEPLOY is not a pattern grep can read, so it waits."
+            mark='<!-- automerge: held unreadable -->'
+            grep -qF "$mark" <<<"$said" || printf '%s\nNot merged automatically: a line in `.agents/hold-paths` on `%s` is not a pattern grep can read, so every pull request waits until it is fixed.\n' \
+              "$mark" "$DEPLOY" | gh pr comment "$num" -R "$REPO" -F -
+            exit 0
+          fi
           if [ -n "$held" ]; then
             echo "#$num changes: $held"
             mark='<!-- automerge: held -->'
-            said=$(gh api --paginate "repos/$REPO/issues/$num/comments" --jq '.[].body' || true)   # read whole: grep -q would cut gh off
             if ! grep -qF "$mark" <<<"$said"; then
               printf '%s\nNot merged automatically: this pull request changes files to look at before they go live:\n\n%s\n\nMerge it yourself when ready.\n' \
                 "$mark" "$(sed 's/^/- `/; s/$/`/' <<<"$held")" | gh pr comment "$num" -R "$REPO" -F -

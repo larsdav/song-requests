@@ -18,7 +18,8 @@ One issue, one branch, one pull request. You are given an issue number (or its t
    impossible, stop and ask the same way. You may add one you discover (a regression test, an edge case), marked
    `(added)`.
 
-2. **Plan.** List the files you will change and the test that will prove each criterion. Show the plan and wait for
+2. **Plan.** Read `.agents/lessons.md` (what the apps learnt the hard way about the platforms they share) and say in
+   the plan which lesson applies, if any. List the files you will change and the test that will prove each criterion. Show the plan and wait for
    a yes when the change needs a database migration, goes against a rule in `AGENTS.md`, or changes more than about
    three source files in a way the issue does not already settle (its Decisions section counts as settled; tests,
    docs and new scripts do not count). Otherwise state the plan in a few lines and continue.
