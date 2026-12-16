@@ -2124,7 +2124,7 @@ async function serverErrors(env) {
 // MAIL_TO through Email Routing (the EMAIL send_email binding in wrangler.toml); skipped when either is missing.
 const REMIND_DAYS = { 7: 'closes in 7 days', 3: 'closes in 3 days', 1: 'closes tomorrow', 0: 'closes today (last day)', '-1': 'closed yesterday' };
 async function sendMail(env, subject, text, html) {
-  await env.EMAIL.send({ to: env.MAIL_TO, from: { email: env.MAIL_FROM || 'djbooth@predigg.com', name: 'DJ Booth' }, subject, text, html });
+  await env.EMAIL.send({ to: env.MAIL_TO, from: { email: env.MAIL_FROM || 'djbooth@loonharbor.com', name: 'DJ Booth' }, subject, text, html });
 }
 const ctStamp = (ms) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(ms));
 function digestMail(env, sections) {
